@@ -1,0 +1,183 @@
+{
+  "entities": {
+    "PublicIdentity": {
+      "title": "PublicIdentity",
+      "description": "Zero-PII public cryptographic identity for a CipherRelay user containing only public X25519 encryption key, public Ed25519 signing key, BLAKE2b-256 fingerprint, and chosen handle.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the identity owner." },
+        "displayHandle": { "type": "string", "description": "User-chosen public handle (no email or phone)." },
+        "publicEncKeyB64": { "type": "string", "description": "Base64-encoded 32-byte X25519 public encryption key." },
+        "publicSignKeyB64": { "type": "string", "description": "Base64-encoded 32-byte Ed25519 public signing key." },
+        "fingerprint": { "type": "string", "description": "BLAKE2b-256 public key fingerprint formatted in hex groups." },
+        "activeDeviceId": { "type": "string", "description": "Identifier of the primary active enrolled device." },
+        "keyVersion": { "type": "integer", "description": "Monotonically increasing key rotation version." },
+        "pairingSaltB64": { "type": "string", "description": "Optional Base64 CSPRNG salt for zero-knowledge Argon2id peer pairing verification." },
+        "pairingVerifierB64": { "type": "string", "description": "Optional Base64 BLAKE2b-256 + Argon2id verifier binding user pairing password to public keys (never plaintext)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "displayHandle", "publicEncKeyB64", "publicSignKeyB64", "fingerprint", "activeDeviceId", "keyVersion", "createdAt", "updatedAt"]
+    },
+    "EnrolledDevice": {
+      "title": "EnrolledDevice",
+      "description": "An enrolled device belonging to a user with its public keys, hardware backing status, and revocation state.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "deviceName": { "type": "string" },
+        "publicEncKeyB64": { "type": "string" },
+        "publicSignKeyB64": { "type": "string" },
+        "fingerprint": { "type": "string" },
+        "hardwareBacked": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["ACTIVE", "REVOKED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "deviceName", "publicEncKeyB64", "publicSignKeyB64", "fingerprint", "hardwareBacked", "status", "createdAt", "updatedAt"]
+    },
+    "RecipientProfile": {
+      "title": "RecipientProfile",
+      "description": "Preconfigured recipient profile storing public encryption/signing keys, verified fingerprint, delivery channels, and routing preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "recipientUid": { "type": "string" },
+        "publicEncKeyB64": { "type": "string" },
+        "publicSignKeyB64": { "type": "string" },
+        "verifiedFingerprint": { "type": "string" },
+        "trustStatus": { "type": "string", "enum": ["UNVERIFIED", "VERIFIED", "KEY_CHANGED", "REVOKED"] },
+        "preferredChannels": { "type": "array" },
+        "channelPolicy": { "type": "string", "enum": ["PRIMARY", "FALLBACK", "MULTI_CHANNEL"] },
+        "channelTargetsJson": { "type": "string" },
+        "groupName": { "type": "string" },
+        "defaultRecipient": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "publicEncKeyB64", "publicSignKeyB64", "verifiedFingerprint", "trustStatus", "preferredChannels", "channelPolicy", "channelTargetsJson", "defaultRecipient", "createdAt", "updatedAt"]
+    },
+    "ChannelConfig": {
+      "title": "ChannelConfig",
+      "description": "Non-secret delivery channel routing configuration (credentials remain in Android Keystore or BuildConfig).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "channelType": { "type": "string", "enum": ["RELAY_VAULT", "S3_STORAGE", "GMAIL", "TELEGRAM", "WHATSAPP", "MESSENGER", "MATRIX", "SMTP"] },
+        "enabled": { "type": "boolean" },
+        "priority": { "type": "integer" },
+        "endpointUrl": { "type": "string" },
+        "bucketName": { "type": "string" },
+        "region": { "type": "string" },
+        "senderAddress": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "channelType", "enabled", "priority", "createdAt", "updatedAt"]
+    },
+    "SecurityConfig": {
+      "title": "SecurityConfig",
+      "description": "User-configured encryption security profile (Levels 1-10) and optional environmental access policy.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "securityLevel": { "type": "integer" },
+        "stripExif": { "type": "boolean" },
+        "expiryHours": { "type": "integer" },
+        "singleUseToken": { "type": "boolean" },
+        "requireVerifiedKeys": { "type": "boolean" },
+        "requirePasscode": { "type": "boolean" },
+        "requireBiometric": { "type": "boolean" },
+        "ephemeralLocalCleanup": { "type": "boolean" },
+        "forbidInsecureFallback": { "type": "boolean" },
+        "contextPolicyEnabled": { "type": "boolean" },
+        "trustedWifiSsid": { "type": "string" },
+        "allowedRegion": { "type": "string" },
+        "timeWindowStartHour": { "type": "integer" },
+        "timeWindowEndHour": { "type": "integer" },
+        "geofenceEnabled": { "type": "boolean" },
+        "geofenceLat": { "type": "number" },
+        "geofenceLng": { "type": "number" },
+        "geofenceRadiusMeters": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "securityLevel", "stripExif", "expiryHours", "singleUseToken", "requireVerifiedKeys", "requirePasscode", "requireBiometric", "ephemeralLocalCleanup", "forbidInsecureFallback", "contextPolicyEnabled", "timeWindowStartHour", "timeWindowEndHour", "geofenceEnabled", "geofenceLat", "geofenceLng", "geofenceRadiusMeters", "createdAt", "updatedAt"]
+    },
+    "EncryptedPackage": {
+      "title": "EncryptedPackage",
+      "description": "Zero-knowledge encrypted capture package containing only ciphertext, signed manifest, Ed25519 signature, and recipient-specific sealed DEK envelopes. Never contains plaintext media or keys.",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string" },
+        "recipientUids": { "type": "array" },
+        "objectId": { "type": "string" },
+        "captureType": { "type": "string", "enum": ["PHOTO", "AUDIO", "FILE"] },
+        "securityLevel": { "type": "integer" },
+        "cipherSuite": { "type": "string" },
+        "ciphertextHashB64": { "type": "string" },
+        "ciphertextSizeBytes": { "type": "integer" },
+        "storageMode": { "type": "string", "enum": ["FIRESTORE_INLINE", "FIRESTORE_CHUNKED", "S3_COMPATIBLE", "LOCAL_OUTBOX"] },
+        "storageUrl": { "type": "string" },
+        "ciphertextInlineB64": { "type": "string" },
+        "chunkCount": { "type": "integer" },
+        "manifestJson": { "type": "string" },
+        "signatureB64": { "type": "string" },
+        "envelopesJson": { "type": "string" },
+        "passcodeRequired": { "type": "boolean" },
+        "deliveryStatus": { "type": "string", "enum": ["STORED", "DELIVERING", "DELIVERED", "FAILED", "EXPIRED", "REVOKED"] },
+        "deliveredChannels": { "type": "array" },
+        "expiresAtMs": { "type": "integer" },
+        "singleUse": { "type": "boolean" },
+        "consumedCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderId", "recipientUids", "objectId", "captureType", "securityLevel", "cipherSuite", "ciphertextHashB64", "ciphertextSizeBytes", "storageMode", "manifestJson", "signatureB64", "envelopesJson", "passcodeRequired", "deliveryStatus", "deliveredChannels", "expiresAtMs", "singleUse", "consumedCount", "createdAt", "updatedAt"]
+    },
+    "PackageChunk": {
+      "title": "PackageChunk",
+      "description": "Immutable opaque ciphertext slice for parallel high-speed streaming of large encrypted captures.",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string" },
+        "recipientUids": { "type": "array" },
+        "chunkIndex": { "type": "integer" },
+        "dataB64": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderId", "recipientUids", "chunkIndex", "dataB64", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/identities/{userId}": {
+      "schema": { "$ref": "#/entities/PublicIdentity" },
+      "description": "Zero-PII public key directory indexed by Firebase Auth UID."
+    },
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/EnrolledDevice" },
+      "description": "User's enrolled devices and revocation states."
+    },
+    "/users/{userId}/recipients/{recipientId}": {
+      "schema": { "$ref": "#/entities/RecipientProfile" },
+      "description": "User's preconfigured recipient profiles, verified key fingerprints, and channel routing rules."
+    },
+    "/users/{userId}/channelConfigs/{channelId}": {
+      "schema": { "$ref": "#/entities/ChannelConfig" },
+      "description": "User's non-secret delivery channel settings."
+    },
+    "/users/{userId}/securityConfig/{configId}": {
+      "schema": { "$ref": "#/entities/SecurityConfig" },
+      "description": "User's active encryption security profile (Levels 1-10) and context policy."
+    },
+    "/packages/{packageId}": {
+      "schema": { "$ref": "#/entities/EncryptedPackage" },
+      "description": "Zero-knowledge encrypted packages shared between sender and authorized recipient UIDs."
+    },
+    "/packages/{packageId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/PackageChunk" },
+      "description": "Immutable parallel-streamed ciphertext chunks for instant transfer of large encrypted captures."
+    }
+  }
+}

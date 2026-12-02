@@ -1,0 +1,56 @@
+*.iml
+.gradle
+.kotlin
+/local.properties
+/.idea/caches
+/.idea/libraries
+/.idea/modules.xml
+/.idea/workspace.xml
+/.idea/navEditor.xml
+/.idea/assetWizardSettings.xml
+.DS_Store
+/build
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+.env
+debug.keystore
+*-debug.log
+
+# OS and editor noise
+Thumbs.db
+desktop.ini
+.Spotlight-V100
+.Trashes
+*.swp
+*.swo
+*~
+.idea/
+
+# Secrets and local configuration
+.env.local
+.env.*.local
+*.pem
+*.key
+*.p12
+*.pfx
+secrets.json
+credentials.json
+
+
+# Java / Kotlin
+build/
+target/
+.gradle/
+*.class
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+
+# Firebase & AI Studio local files
+app/google-services.json
+.aistudio/
+*.jks
+*.keystore
+dist/
+

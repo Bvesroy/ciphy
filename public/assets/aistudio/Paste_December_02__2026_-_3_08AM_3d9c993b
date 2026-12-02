@@ -1,0 +1,1075 @@
+# Build a Privacy-First, Automatically Encrypted, Multi-Channel Capture & Delivery Application
+
+## 1. Product vision
+
+Build a sophisticated privacy-first application that allows users to capture photographs, record audio, import files, and eventually capture additional forms of information.
+
+Every captured item should automatically enter a secure processing pipeline:
+
+**Capture → Local encryption → Encrypted cloud storage → Automatic recipient routing → Delivery → Recipient-side decryption.**
+
+The user should not have to manually operate each stage.
+
+The application should work as a universal encrypted capture and delivery layer that connects existing communication platforms and cloud storage systems.
+
+The application must be designed around these principles:
+
+- Minimal interactions.
+- Maximum automation.
+- End-to-end encryption.
+- Local-first cryptographic processing.
+- Multiple configurable delivery channels.
+- Reliable background execution.
+- Recipient-specific encryption.
+- Transparent delivery status.
+- Open-source foundations wherever practical.
+- No custom cryptographic algorithms.
+
+Do not build an ordinary messaging application. Build a capture, encryption, routing and delivery engine with a minimal, premium interface.
+
+---
+
+## 2. Interaction philosophy — extremely important
+
+Avoid unnecessary buttons and confirmation dialogs.
+
+Do not introduce buttons named:
+
+- Send
+- Confirm
+- Encrypt
+- Upload
+- Continue
+- Process
+- Share Now
+- Start Delivery
+
+These operations must happen automatically.
+
+### Photograph workflow
+
+1. User opens the application.
+2. User taps the camera capture control.
+3. Photograph is captured.
+4. Application immediately encrypts it locally.
+5. Encrypted data is uploaded to configured storage.
+6. Delivery engine identifies the preconfigured recipient and delivery routes.
+7. Application automatically sends the encrypted package or access link.
+8. Delivery status updates in the background.
+
+No additional interaction should be necessary.
+
+### Audio workflow
+
+1. User taps the recording control.
+2. Recording begins immediately.
+3. A visible recording indicator and timer appear.
+4. User stops the recording.
+5. Processing starts automatically.
+6. Audio is encrypted, uploaded and delivered.
+
+### File workflow
+
+1. User selects or imports a file.
+2. The application immediately starts encryption.
+3. Encrypted data is uploaded.
+4. Configured recipients receive the encrypted package or access link.
+
+### Automatic delivery rules
+
+Implement persistent recipient profiles and default recipient groups.
+
+When a recipient is selected, remember that selection according to the user's preferences.
+
+Support:
+
+- Single recipient.
+- Multiple recipients.
+- Saved recipient groups.
+- Default recipient.
+- Default delivery channels.
+- Channel priority.
+- Simultaneous multi-channel delivery.
+- Automatic fallback when a provider fails.
+- Context-based routing rules explicitly configured by the user.
+
+Never infer an unknown recipient and send private information to them.
+
+When no valid recipient is configured, encrypt and save the item in a private encrypted outbox rather than sending it somewhere unexpected.
+
+### Background execution
+
+The user should be able to close the capture screen while uploads and delivery continue.
+
+Implement:
+
+- Persistent background task queue.
+- Upload resumption.
+- Retry with exponential backoff.
+- Idempotent delivery.
+- Offline queue.
+- Network restoration detection.
+- Provider error handling.
+- Battery-aware processing.
+- Safe application restart recovery.
+
+Avoid duplicate delivery when a background task is retried.
+
+---
+
+## 3. Main application interface
+
+Create a sophisticated, minimal, premium interface.
+
+The application should feel like a combination of a high-security utility and an advanced communication tool.
+
+### Home screen
+
+The home screen should prioritize:
+
+- Camera capture.
+- Audio recording.
+- File import.
+- Current recipient or recipient group.
+- Encryption profile indicator.
+- Compact delivery activity.
+
+Avoid dashboards filled with unnecessary cards and statistics.
+
+### Activity view
+
+Display a chronological history of captured items.
+
+Each item should show:
+
+- Capture type.
+- Timestamp.
+- Encryption status.
+- Storage status.
+- Delivery status.
+- Recipients.
+- Delivery channels.
+- Expiry status, when applicable.
+
+Allow the user to inspect an item without interrupting ongoing background processing.
+
+### Recipient management
+
+Provide a dedicated area for:
+
+- Contacts.
+- Recipient identities.
+- Public encryption keys.
+- Device identities.
+- Recipient groups.
+- Default delivery preferences.
+- Preferred communication channels.
+- Verified key fingerprints.
+
+Recipient management is configured ahead of time, not repeated for every capture.
+
+### Security settings
+
+Provide settings for:
+
+- Security profiles 1–10.
+- Key generation and rotation.
+- Passcode generation.
+- Recipient public-key verification.
+- Device authorization.
+- Local encrypted storage.
+- Metadata privacy.
+- Expiry policies.
+- Environmental access policies.
+- Recovery and backup.
+
+All security settings should have clear explanations.
+
+---
+
+## 4. Cryptographic architecture
+
+This is the most important part of the application.
+
+Use maintained, reviewed open-source cryptographic implementations.
+
+Never invent a cipher, key-exchange protocol, random-number generator, custom KDF or encryption format.
+
+### Primary cryptographic foundation
+
+Use libsodium:
+
+https://github.com/jedisct1/libsodium
+
+Documentation:
+
+https://doc.libsodium.org/
+
+Prefer a shared, independently testable Rust cryptographic core with platform bindings.
+
+### 4.1 Random key generation
+
+For every captured object:
+
+- Generate a fresh 256-bit Data Encryption Key (DEK).
+- Use the operating system's cryptographically secure random-number generator.
+- Generate unique random object identifiers.
+- Generate independent nonces and salts according to each selected primitive's API requirements.
+- Never reuse a DEK between unrelated objects.
+
+Never use Math.random(), timestamps, GPS coordinates or device identifiers as cryptographic randomness.
+
+### 4.2 File and media encryption
+
+Use:
+
+**XChaCha20-Poly1305 authenticated encryption.**
+
+For large files, images, recordings and videos, use:
+
+`crypto_secretstream_xchacha20poly1305`
+
+Implementation reference:
+
+https://libsodium.gitbook.io/doc/secret-key_cryptography/secretstream
+
+Requirements:
+
+- Chunked encryption.
+- Authenticated chunks.
+- Integrity verification.
+- Final-stream verification.
+- Automatic rekeying.
+- Safe handling of interrupted uploads.
+- No plaintext cloud uploads.
+- No unencrypted temporary file storage where avoidable.
+
+Use fresh keys for every object.
+
+### 4.3 Recipient-specific key encryption
+
+Use:
+
+`crypto_box_seal()`
+
+Implementation reference:
+
+https://libsodium.gitbook.io/doc/public-key_cryptography/sealed_boxes
+
+Architecture:
+
+1. Create a random DEK.
+2. Encrypt the media using the DEK.
+3. Retrieve each authorized recipient's registered public encryption key.
+4. Create a separate encrypted DEK envelope for each recipient.
+5. Store the encrypted envelopes with the encrypted object manifest.
+
+Only the corresponding recipient's private key should unlock their envelope.
+
+Never transmit recipient private keys to the backend.
+
+Important: sealed boxes do not authenticate the sender. Add a separate sender-authentication mechanism.
+
+### 4.4 Digital signatures
+
+Use Ed25519 signatures through libsodium.
+
+Reference:
+
+https://libsodium.gitbook.io/doc/public-key_cryptography/public-key_signatures
+
+Sign a canonical object manifest containing:
+
+- Protocol version.
+- Object ID.
+- Ciphertext hash.
+- Encryption format.
+- Sender identity.
+- Authorized recipient envelope identifiers.
+- Relevant immutable metadata.
+- Expiry information where applicable.
+
+Recipients should verify the sender's signature before treating a package as authentic.
+
+Use independent key pairs for encryption and signing.
+
+A recipient's public-key fingerprint should be verified during initial device enrollment. Subsequent key changes should trigger a security warning.
+
+### 4.5 Password and passcode protection
+
+Use Argon2id through libsodium's password hashing API.
+
+Reference:
+
+https://libsodium.gitbook.io/doc/password_hashing
+
+Use Argon2id when deriving keys from human-created passwords or passphrases.
+
+For automatically generated passcodes:
+
+- Generate them using a CSPRNG.
+- Prefer at least 128 bits of entropy.
+- Offer a human-readable representation.
+- Never use ordinary six-digit PINs as the only protection for highly sensitive data.
+- Never derive the passcode from location, weather, time or other predictable values.
+
+Use an authenticated encryption mechanism to wrap the DEK.
+
+Store only the salt, KDF parameters and encrypted envelope necessary for decryption. Do not store plaintext passcodes or keys on the backend.
+
+### 4.6 Hashing and integrity
+
+Use libsodium's BLAKE2b-based generic hash functionality for appropriate object fingerprints and integrity identifiers.
+
+Use authenticated encryption rather than treating a plain hash as proof of authenticity.
+
+All decrypted content must pass authentication and integrity checks.
+
+Reject malformed packages, corrupted ciphertext, invalid signatures and truncated streams.
+
+### 4.7 Sender and recipient identity
+
+Implement:
+
+- Persistent sender identity.
+- Recipient identity.
+- Device identity.
+- Device registration.
+- Public-key fingerprints.
+- Key rotation.
+- Device revocation.
+- Multi-device recipient support.
+- Encrypted identity backup.
+- Recovery workflows.
+
+Store private keys using the operating system's secure facilities wherever possible:
+
+- Apple Keychain and appropriate hardware-backed protection.
+- Android Keystore.
+- Windows CNG/DPAPI and TPM-backed protection where available.
+
+Never store raw private keys in ordinary application preferences or logs.
+
+---
+
+## 5. Encryption security profiles: Level 1–10
+
+Create a real, configurable security-policy system.
+
+All ten profiles must use strong authenticated encryption as their baseline. Do not deliberately make lower levels cryptographically weak.
+
+The levels should represent progressively stricter policies, not arbitrary stacks of algorithms.
+
+### Level 1 — Standard secure
+
+- 256-bit random DEK.
+- XChaCha20-Poly1305.
+- Client-side encryption.
+- Recipient-specific key envelopes.
+- Authenticated delivery.
+- TLS 1.3 for transport.
+
+### Level 2 — Metadata privacy
+
+Everything in Level 1, plus:
+
+- Opaque object identifiers.
+- Strip sensitive EXIF metadata by default.
+- No plaintext filenames in remote storage.
+- No unencrypted previews.
+- Minimize provider-visible metadata.
+
+Allow the user to preserve selected metadata when required.
+
+### Level 3 — Expiring delivery
+
+Everything in Level 2, plus:
+
+- Configurable expiry.
+- Time-limited access links.
+- Optional single-use access tokens.
+- Automatic removal of expired ciphertext from application-controlled storage.
+- Clear expiry handling.
+
+### Level 4 — Verified identities
+
+Everything in Level 3, plus:
+
+- Verified recipient public keys.
+- Sender signatures.
+- Device identity checks.
+- Key-change detection.
+- Revoked-device handling.
+
+### Level 5 — Protected passcode delivery
+
+Everything in Level 4, plus:
+
+- High-entropy generated access codes.
+- Argon2id for human-selected passphrases.
+- Separate out-of-band passcode distribution.
+- Rate limiting and failed-attempt controls.
+- No passcode stored in plaintext.
+
+### Level 6 — Hardware-assisted protection
+
+Everything in Level 5, plus:
+
+- Hardware-backed private-key protection where supported.
+- Biometric or device-authentication gating.
+- Protected local key storage.
+- Device-bound recipient identity.
+
+Biometrics must unlock protected keys; they must not replace encryption.
+
+### Level 7 — Ephemeral handling
+
+Everything in Level 6, plus:
+
+- Minimized plaintext lifetime.
+- Encrypted temporary storage.
+- Best-effort memory cleanup.
+- No unnecessary persistent decrypted copies.
+- No plaintext previews stored remotely.
+- Aggressive retention controls.
+
+Never falsely promise secure deletion from SSDs, backups or recipient devices.
+
+### Level 8 — High sensitivity
+
+Everything in Level 7, plus:
+
+- Recipient identity plus an independent high-entropy secret.
+- Strict recipient verification.
+- Short configurable access windows.
+- Stricter metadata minimization.
+- No automatic insecure delivery fallback.
+
+### Level 9 — Compartmentalized security
+
+Everything in Level 8, plus:
+
+- Independently wrapped keys for every recipient.
+- Strong device enrollment.
+- Additional authorization factor.
+- Restricted recovery pathways.
+- Strict key rotation.
+- Compartmentalized account and device access.
+
+### Level 10 — Maximum security policy
+
+Everything in Level 9, plus:
+
+- Explicitly verified recipient identity.
+- Hardware-protected identity keys where supported.
+- Independent authentication factors.
+- Strict out-of-band secret distribution.
+- Minimal server-side retention.
+- No server-side plaintext access.
+- No automatic fallback to a lower-security delivery method.
+- Strong device revocation and recovery controls.
+
+All profiles must remain usable without adding repetitive confirmation screens to normal capture workflows. Configure stricter requirements once and enforce them automatically.
+
+Display the actual protection profile and explain its limitations. Never describe any profile as mathematically unbreakable.
+
+---
+
+## 6. Environmental and geographic security policies
+
+Create a configurable context-policy engine.
+
+Users should be able to select which environmental conditions influence access, authorization or delivery.
+
+Potential variables:
+
+- GPS location.
+- Configured geofences.
+- Country or region.
+- Time and date.
+- Time zone.
+- Trusted Wi-Fi network.
+- Device identity.
+- Operating-system security state.
+- Trusted device presence.
+- Recipient device presence.
+- Network security conditions.
+- User-configured security conditions.
+
+Allow combinations such as:
+
+- Authorized only from a designated geographical region.
+- Unlock requires the recipient's registered device.
+- Unlock requires a previously issued secret.
+- Access expires after a configured interval.
+- Require additional verification outside a trusted network.
+
+IMPORTANT:
+
+Environmental variables are not reliable cryptographic entropy.
+
+GPS, weather, location, device fingerprints and network information can be observed, guessed, manipulated or spoofed.
+
+They must never be used as the primary source of encryption keys or passcodes.
+
+Use environmental conditions as additional authorization policies, not as replacements for proper cryptographic randomness.
+
+Never make location or device fingerprint collection mandatory. Make these features opt-in, privacy-conscious and transparent.
+
+Provide a secure fallback for legitimate users when GPS or network information is unavailable.
+
+---
+
+## 7. Multi-channel delivery engine
+
+Build a modular delivery system.
+
+Each messaging provider must be a replaceable adapter with a common interface.
+
+The backend should not depend on one messaging service.
+
+### Initial integrations
+
+1. Gmail.
+2. Telegram.
+3. WhatsApp Business Cloud API.
+4. Facebook Messenger Platform.
+5. Matrix.
+6. Generic SMTP where supported and appropriate.
+7. S3-compatible cloud storage.
+8. Self-hosted object storage.
+
+Official documentation:
+
+- Gmail API: https://developers.google.com/workspace/gmail/api
+- Telegram Bot API: https://core.telegram.org/bots/api
+- WhatsApp Business Platform: https://developers.facebook.com/documentation/business-messaging/whatsapp/overview
+- Messenger Platform: https://developers.facebook.com/docs/messenger-platform/
+- Matrix: https://spec.matrix.org/
+
+### Gmail
+
+Use official OAuth authorization and the minimum required permissions, including gmail.send when sending mail.
+
+Never request unrestricted Gmail access unnecessarily.
+
+### Telegram
+
+Use the official Telegram Bot API.
+
+Account for the fact that bots cannot initiate private conversations with users who have not started the bot or otherwise made the bot available to them.
+
+### WhatsApp
+
+Use the official WhatsApp Business Cloud API.
+
+Respect account requirements, recipient permissions, templates and applicable messaging policies.
+
+Do not automate WhatsApp Web through unofficial browser scraping as a substitute for supported integration.
+
+### Facebook Messenger
+
+Use the supported Messenger Platform Send API.
+
+Respect recipient permissions, Page access and applicable messaging windows.
+
+### Matrix
+
+Support Matrix as a native open-source messaging option.
+
+Evaluate Matrix SDK and vodozemac for the secure messaging layer.
+
+### Delivery behavior
+
+Implement three configurable policies:
+
+**Primary channel:** Send through the preferred available provider.
+
+**Fallback:** Try the next configured provider if the preferred provider fails.
+
+**Multi-channel:** Deliver through all explicitly enabled providers.
+
+Never accidentally send the same content multiple times because of retry behavior.
+
+The delivery engine must recognize provider-specific restrictions and report genuine failures instead of falsely reporting successful delivery.
+
+### Package delivery
+
+Depending on provider limitations:
+
+- Deliver an encrypted attachment.
+- Deliver a link to encrypted cloud storage.
+- Deliver an encrypted package.
+- Deliver a separate unlock instruction.
+- Deliver a recipient-specific access mechanism.
+
+Never send plaintext media through a delivery adapter.
+
+Never automatically send an unlock secret in the same message as the encrypted content.
+
+For passcode-based unlocking, use a separate preconfigured trusted channel or a secret already known to the recipient.
+
+Recipient public-key encryption should be the primary automatic method because it does not require the application to distribute a shared passcode with every file.
+
+---
+
+## 8. Encrypted cloud storage and backend
+
+The server must never receive plaintext media or plaintext encryption keys.
+
+### Storage architecture
+
+Use S3-compatible object storage.
+
+Evaluate:
+
+- MinIO: https://github.com/minio/minio
+- Cloudflare R2.
+- Amazon S3.
+- Backblaze B2.
+- Other compatible providers.
+
+Keep cloud-provider abstractions replaceable.
+
+### Upload pipeline
+
+1. Capture media locally.
+2. Generate per-object keys.
+3. Encrypt media locally.
+4. Generate recipient-specific key envelopes.
+5. Create and sign the manifest.
+6. Calculate ciphertext fingerprints.
+7. Upload ciphertext.
+8. Persist delivery metadata.
+9. Dispatch delivery jobs.
+10. Update delivery state.
+
+The cloud object should contain ciphertext, not plaintext.
+
+### Backend responsibilities
+
+The backend should handle:
+
+- Authentication.
+- Recipient metadata.
+- Device identities and public keys.
+- Upload coordination.
+- Encrypted object metadata.
+- Signed manifests.
+- Delivery queues.
+- Provider integrations.
+- Link expiry.
+- Access policies.
+- Delivery receipts.
+- Notifications.
+- Rate limiting.
+- Abuse prevention.
+- Account and device revocation.
+
+The backend must not implement server-side decryption.
+
+### Recommended architecture
+
+If starting from an empty project:
+
+- Client: Flutter.
+- Shared cryptographic core: Rust.
+- API backend: Rust with Axum.
+- Database: PostgreSQL.
+- Object storage: S3-compatible.
+- Background processing: durable job queue with idempotency.
+- Receiver: lightweight web application using a compatible cryptographic implementation.
+- Deployment: Docker Compose initially.
+
+Reuse the existing project's architecture instead of rewriting it when a suitable foundation already exists.
+
+---
+
+## 9. Recipient-side decryption
+
+Build a browser-accessible recipient experience.
+
+The recipient should be able to:
+
+1. Open the received encrypted package or link.
+2. Retrieve the encrypted payload.
+3. Authenticate using their registered identity or required passcode.
+4. Decrypt locally.
+5. Verify sender identity.
+6. Verify content integrity.
+7. View the photograph, play audio or download the original file.
+
+The server must never receive the decryption secret.
+
+For passcode-based packages, offer a clean unlock screen without unnecessary controls.
+
+Support both browser-based decryption and the native application.
+
+The browser should not send encryption keys through normal server requests, application analytics or error reports.
+
+Explain the security implications of browser-based decryption and protect the receiver against malicious scripts, XSS and compromised delivery pages.
+
+---
+
+## 10. Data privacy and threat model
+
+Design for the following threats:
+
+- Compromised cloud-storage provider.
+- Compromised delivery provider.
+- Network interception.
+- Malicious network operators.
+- Unauthorized database access.
+- Stolen encrypted storage.
+- Unauthorized recipient.
+- Replayed delivery requests.
+- Malformed encrypted packages.
+- Compromised application credentials.
+- Stolen or revoked devices.
+- Brute-force attempts against weak passphrases.
+
+Minimize metadata collected by the backend.
+
+Never log:
+
+- Plaintext media.
+- Encryption keys.
+- Passwords.
+- Passcodes.
+- OAuth access tokens.
+- Private keys.
+- Full sensitive message contents.
+
+Protect provider credentials with a secure secrets-management system.
+
+Use TLS 1.3 for transport where supported.
+
+Verify provider webhooks and authenticate callbacks.
+
+Apply rate limits, replay prevention and abuse detection.
+
+Explicitly document threats that cannot be solved by application encryption:
+
+- A compromised sender or recipient device.
+- Malware accessing decrypted files.
+- A recipient copying or photographing decrypted content.
+- A messaging platform exposing message metadata.
+- A provider or recipient violating its own security commitments.
+
+Deleting an encrypted cloud object cannot erase an existing decrypted copy held by a recipient.
+
+Do not promise otherwise.
+
+---
+
+## 11. Key recovery and multi-device support
+
+A serious encryption application must handle key loss.
+
+Implement:
+
+- Encrypted recovery export.
+- Device enrollment.
+- Secure key backup.
+- Recovery-key generation.
+- Revocation of lost devices.
+- Recipient key rotation.
+- Multiple authorized devices.
+- Device-to-device transfer.
+- Re-enrollment workflows.
+
+Do not create a universal server-controlled master key that can decrypt every user's files.
+
+The security model should make clear that losing all authorized private keys and recovery secrets may make encrypted data permanently unrecoverable.
+
+---
+
+## 12. Future cryptographic and messaging research
+
+Investigate these projects as potential extensions, not as reasons to reinvent the primary encryption engine.
+
+### Signal Protocol
+
+https://github.com/signalapp/libsignal
+
+Useful for evaluating Double Ratchet-based forward secrecy and asynchronous encrypted messaging.
+
+The current upstream project uses AGPL-3.0. Review licensing and distribution obligations before integration.
+
+### OpenMLS
+
+https://github.com/openmls/openmls
+
+Implements the Messaging Layer Security protocol specified in RFC 9420.
+
+Investigate it for secure group communication and membership changes.
+
+### vodozemac
+
+https://github.com/matrix-org/vodozemac
+
+Implements the Olm and Megolm cryptographic ratchets.
+
+### age
+
+https://github.com/FiloSottile/age
+
+Consider optional interoperability with standardized encrypted files.
+
+Do not implement an age-compatible custom format from scratch.
+
+IMPORTANT: Ordinary recipient-key encryption of offline files does not automatically provide the same forward-secrecy guarantees as an interactive ratcheting messaging protocol. State this limitation accurately.
+
+---
+
+## 13. Background automation and reliability
+
+The application should function reliably even when:
+
+- The user switches applications.
+- The application goes into the background.
+- The device loses internet connectivity.
+- Uploads are interrupted.
+- A provider temporarily becomes unavailable.
+- The device restarts.
+- A delivery worker crashes.
+- Cloud storage is temporarily unavailable.
+
+Use durable task states.
+
+Suggested states:
+
+CAPTURED → ENCRYPTED → QUEUED → UPLOADING → STORED → DELIVERING → DELIVERED
+
+Also support:
+
+FAILED, RETRYING, EXPIRED and REVOKED.
+
+Preserve a locally encrypted copy until the delivery and retention policies permit its removal.
+
+Show useful, unobtrusive progress.
+
+Never report an upload or delivery as successful unless the provider or storage system has returned a verified success response.
+
+---
+
+## 14. Testing and independent security validation
+
+Security is not established merely because an application uses good algorithms.
+
+Create an extensive test suite.
+
+### Cryptography tests
+
+- Known-answer tests.
+- Randomness tests.
+- Wrong-passcode tests.
+- Wrong-private-key tests.
+- Tampered ciphertext tests.
+- Modified manifest tests.
+- Invalid signature tests.
+- Truncated-file tests.
+- Large-file tests.
+- Multi-recipient tests.
+- Key rotation tests.
+- Replay tests.
+- Cross-platform encryption/decryption tests.
+
+### Delivery tests
+
+- Provider timeout.
+- Authentication expiration.
+- Duplicate retries.
+- Partial upload.
+- Offline queue.
+- Network recovery.
+- Unsupported attachment.
+- Recipient unavailable.
+- Multiple channel failures.
+- Expired delivery links.
+
+### Privacy tests
+
+Prove that:
+
+- The server never receives plaintext.
+- The storage provider receives encrypted objects only.
+- Keys never appear in logs.
+- Provider tokens are protected.
+- Decryption occurs on the recipient's device.
+- Metadata exposure is documented.
+- Encrypted files cannot silently be modified without detection.
+
+### External review
+
+Prepare the system for independent cryptographic review and penetration testing.
+
+Do not claim that the app is secure, unbreakable or production-ready merely because automated tests pass.
+
+---
+
+## 15. Implementation phases
+
+Work in connected phases.
+
+### Phase 0 — Repository and architecture audit
+
+Inspect the project and establish:
+
+- Existing architecture.
+- Supported devices.
+- Programming languages.
+- Application framework.
+- Current dependencies.
+- Available APIs.
+- Security requirements.
+- Build and deployment processes.
+
+Produce an architecture diagram and data-flow diagram.
+
+Identify security risks before implementation.
+
+### Phase 1 — Core application and capture
+
+Implement:
+
+- Minimal home screen.
+- Camera capture.
+- Audio recording.
+- File selection.
+- Recipient profiles.
+- Background task structure.
+- Local encrypted outbox.
+
+No unnecessary user interactions.
+
+### Phase 2 — Cryptographic engine
+
+Implement:
+
+- Rust cryptographic core.
+- libsodium integration.
+- Random key generation.
+- Secretstream encryption.
+- Recipient key envelopes.
+- Ed25519 signatures.
+- Argon2id passphrase support.
+- Secure local key storage.
+- Encryption profile system.
+
+Create independent tests before connecting cloud services.
+
+### Phase 3 — Storage and backend
+
+Implement:
+
+- API.
+- Authentication.
+- Database.
+- Encrypted storage.
+- Upload resumption.
+- Object metadata.
+- Recipient key registration.
+- Job queue.
+- Expiry.
+- Receiver decryption.
+
+### Phase 4 — Messaging integrations
+
+Implement independent adapters for:
+
+- Gmail.
+- Telegram.
+- WhatsApp Business.
+- Messenger.
+- Matrix.
+
+Add channel priority, fallback and multi-channel delivery.
+
+Only implement supported official APIs.
+
+### Phase 5 — Security and reliability
+
+Implement:
+
+- Key recovery.
+- Multi-device support.
+- Context-policy engine.
+- Device revocation.
+- Delivery receipts.
+- Offline recovery.
+- Security profiles 1–10.
+- Performance optimization.
+- Security review.
+
+Do not release a security level as supported until its policies and tests are actually implemented.
+
+---
+
+## 16. Agent coordination
+
+Use a small number of focused specialist agents rather than uncontrolled parallel development.
+
+Suggested responsibilities:
+
+1. **Architecture agent:** overall design, data model and system boundaries.
+2. **Cryptography agent:** cryptographic design review, key lifecycle and tests.
+3. **Integrations agent:** messaging APIs, cloud storage and delivery adapters.
+4. **UI/QA agent:** capture UX, accessibility, background behavior and end-to-end testing.
+
+Have agents produce interface contracts before implementing shared components.
+
+Do not allow two agents to independently implement the same cryptographic system.
+
+Limit parallel workers to a maximum of three at a time. Avoid unbounded test processes, memory-heavy builds and uncontrolled subagent spawning.
+
+The main implementation agent owns integration and must verify all work.
+
+---
+
+## 17. Non-negotiable development rules
+
+- Do not remove working functionality.
+- Do not replace established cryptographic implementations with homemade code.
+- Do not upload plaintext.
+- Do not store private keys on the backend.
+- Do not expose passcodes in logs.
+- Do not add unnecessary confirmation buttons.
+- Do not make the user manually encrypt or send every object.
+- Do not use environmental information as encryption entropy.
+- Do not automatically infer recipients from unrelated personal data.
+- Do not use unsupported messaging automation.
+- Do not pretend a failed delivery succeeded.
+- Do not add fake integration placeholders and mark them complete.
+- Do not hardcode API credentials.
+- Do not compromise security for the sake of visual design.
+- Do not claim impossible security guarantees.
+
+Prioritize a working, tested end-to-end pipeline over a large number of incomplete features.
+
+---
+
+## 18. Completion criteria
+
+The initial product is complete only when the following workflow works end to end:
+
+1. An authorized user captures an image.
+2. The image is encrypted locally.
+3. Its encryption key is securely wrapped for the intended recipient.
+4. The encrypted object is uploaded.
+5. A configured messaging provider delivers the encrypted object or access link.
+6. The intended recipient opens it.
+7. The recipient authenticates.
+8. Decryption happens locally.
+9. The recipient verifies authenticity and integrity.
+10. The original content is successfully opened.
+
+Repeat the same process with recorded audio and arbitrary imported files.
+
+Verify all three workflows on real supported devices.
+
+The goal is not a beautiful prototype with fake functionality.
+
+The goal is a working encrypted capture and delivery system with reliable background automation and a properly engineered cryptographic foundation.
+
+**Build the foundation so future capabilities can be added without redesigning the encryption engine, routing engine or recipient identity system.**

@@ -1,0 +1,6 @@
+{
+  "name": "CipherRelay",
+  "description": "Privacy-first, automatically encrypted multi-channel capture and delivery engine with local XChaCha20-Poly1305 encryption, recipient sealed envelopes, Ed25519 signing, and background delivery routing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

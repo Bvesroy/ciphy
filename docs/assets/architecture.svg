@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 280" width="900" height="280" role="img" aria-label="CipherRelay Architecture Overview">
+  <rect width="900" height="280" rx="16" fill="#0f172a" stroke="#334155" stroke-width="1.5"/>
+  <text x="40" y="42" font-family="system-ui, -apple-system, sans-serif" font-size="15" font-weight="700" fill="#94a3b8" letter-spacing="1">CIPHERRELAY ARCHITECTURE (LOCAL CRYPTO → MULTI-CHANNEL RELAY)</text>
+
+  <!-- Box 1: Capture & Studio -->
+  <rect x="40" y="75" width="240" height="155" rx="12" fill="#1e293b" stroke="#38bdf8" stroke-width="1.5"/>
+  <text x="60" y="108" font-family="system-ui, sans-serif" font-size="16" font-weight="700" fill="#f8fafc">1. Capture &amp; Studio</text>
+  <text x="60" y="136" font-family="ui-monospace, monospace" font-size="12" fill="#38bdf8">Compose UI + CameraX</text>
+  <text x="60" y="164" font-family="system-ui, sans-serif" font-size="12" fill="#94a3b8">• EXIF stripping (ExifStripper)</text>
+  <text x="60" y="186" font-family="system-ui, sans-serif" font-size="12" fill="#94a3b8">• Image Stego &amp; Audio PCM</text>
+  <text x="60" y="208" font-family="system-ui, sans-serif" font-size="12" fill="#94a3b8">• Security Profiles L1–L10</text>
+
+  <!-- Arrow 1 -->
+  <line x1="280" y1="152" x2="325" y2="152" stroke="#64748b" stroke-width="2"/>
+  <polygon points="325,147 335,152 325,157" fill="#64748b"/>
+
+  <!-- Box 2: Local Crypto Engine -->
+  <rect x="335" y="75" width="240" height="155" rx="12" fill="#1e293b" stroke="#818cf8" stroke-width="1.5"/>
+  <text x="355" y="108" font-family="system-ui, sans-serif" font-size="16" font-weight="700" fill="#f8fafc">2. Local Crypto Engine</text>
+  <text x="355" y="136" font-family="ui-monospace, monospace" font-size="12" fill="#818cf8">CipherRelayCryptoEngine</text>
+  <text x="355" y="164" font-family="system-ui, sans-serif" font-size="12" fill="#94a3b8">• XChaCha20-Poly1305 AEAD</text>
+  <text x="355" y="186" font-family="system-ui, sans-serif" font-size="12" fill="#94a3b8">• X25519 Sealed Envelopes</text>
+  <text x="355" y="208" font-family="system-ui, sans-serif" font-size="12" fill="#94a3b8">• Ed25519 + Argon2id + Keystore</text>
+
+  <!-- Arrow 2 -->
+  <line x1="575" y1="152" x2="620" y2="152" stroke="#64748b" stroke-width="2"/>
+  <polygon points="620,147 630,152 620,157" fill="#64748b"/>
+
+  <!-- Box 3: Delivery & Verification -->
+  <rect x="630" y="75" width="230" height="155" rx="12" fill="#1e293b" stroke="#34d399" stroke-width="1.5"/>
+  <text x="650" y="108" font-family="system-ui, sans-serif" font-size="16" font-weight="700" fill="#f8fafc">3. Delivery Routing</text>
+  <text x="650" y="136" font-family="ui-monospace, monospace" font-size="12" fill="#34d399">Room + WorkManager</text>
+  <text x="650" y="164" font-family="system-ui, sans-serif" font-size="12" fill="#94a3b8">• InstantTransferEngine</text>
+  <text x="650" y="186" font-family="system-ui, sans-serif" font-size="12" fill="#94a3b8">• Firestore / S3 SigV4</text>
+  <text x="650" y="208" font-family="system-ui, sans-serif" font-size="12" fill="#94a3b8">• Matrix / Telegram / Email</text>
+</svg>

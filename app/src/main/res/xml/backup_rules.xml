@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Exclude private cryptographic key vaults, encrypted outbox, temporary decrypted cache, and Room DBs -->
+    <exclude domain="file" path="keystore_vault" />
+    <exclude domain="file" path="outbox" />
+    <exclude domain="database" path="." />
+    <exclude domain="sharedpref" path="cipherrelay_incoming_prefs.xml" />
+</full-backup-content>

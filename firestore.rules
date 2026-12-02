@@ -1,0 +1,412 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Hardened Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // --- Entity Validation Blueprints ---
+
+    function isValidPublicIdentity(data, userId) {
+      return data.keys().hasAll([
+               'userId', 'displayHandle', 'publicEncKeyB64', 'publicSignKeyB64',
+               'fingerprint', 'activeDeviceId', 'keyVersion', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'displayHandle', 'publicEncKeyB64', 'publicSignKeyB64',
+               'fingerprint', 'activeDeviceId', 'keyVersion',
+               'pairingSaltB64', 'pairingVerifierB64', 'createdAt', 'updatedAt'
+             ]) &&
+             data.userId is string && data.userId == userId &&
+             data.displayHandle is string && data.displayHandle.size() >= 2 && data.displayHandle.size() <= 64 &&
+             data.publicEncKeyB64 is string && data.publicEncKeyB64.size() >= 32 && data.publicEncKeyB64.size() <= 128 &&
+             data.publicSignKeyB64 is string && data.publicSignKeyB64.size() >= 32 && data.publicSignKeyB64.size() <= 128 &&
+             data.fingerprint is string && data.fingerprint.size() >= 16 && data.fingerprint.size() <= 128 &&
+             data.activeDeviceId is string && data.activeDeviceId.size() >= 4 && data.activeDeviceId.size() <= 128 &&
+             data.keyVersion is int && data.keyVersion >= 1 && data.keyVersion <= 100000 &&
+             (!('pairingSaltB64' in data) || data.pairingSaltB64 == null || (data.pairingSaltB64 is string && data.pairingSaltB64.size() >= 16 && data.pairingSaltB64.size() <= 64)) &&
+             (!('pairingVerifierB64' in data) || data.pairingVerifierB64 == null || (data.pairingVerifierB64 is string && data.pairingVerifierB64.size() >= 32 && data.pairingVerifierB64.size() <= 128)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidEnrolledDevice(data, userId) {
+      return data.keys().hasAll([
+               'userId', 'deviceName', 'publicEncKeyB64', 'publicSignKeyB64',
+               'fingerprint', 'hardwareBacked', 'status', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'deviceName', 'publicEncKeyB64', 'publicSignKeyB64',
+               'fingerprint', 'hardwareBacked', 'status', 'createdAt', 'updatedAt'
+             ]) &&
+             data.userId is string && data.userId == userId &&
+             data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 80 &&
+             data.publicEncKeyB64 is string && data.publicEncKeyB64.size() >= 32 && data.publicEncKeyB64.size() <= 128 &&
+             data.publicSignKeyB64 is string && data.publicSignKeyB64.size() >= 32 && data.publicSignKeyB64.size() <= 128 &&
+             data.fingerprint is string && data.fingerprint.size() >= 16 && data.fingerprint.size() <= 128 &&
+             data.hardwareBacked is bool &&
+             data.status is string && data.status in ['ACTIVE', 'REVOKED'] &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidRecipientProfile(data, userId) {
+      return data.keys().hasAll([
+               'userId', 'displayName', 'publicEncKeyB64', 'publicSignKeyB64',
+               'verifiedFingerprint', 'trustStatus', 'preferredChannels',
+               'channelPolicy', 'channelTargetsJson', 'defaultRecipient',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'displayName', 'recipientUid', 'publicEncKeyB64', 'publicSignKeyB64',
+               'verifiedFingerprint', 'trustStatus', 'preferredChannels',
+               'channelPolicy', 'channelTargetsJson', 'groupName', 'defaultRecipient',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.userId is string && data.userId == userId &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             (!('recipientUid' in data) || data.recipientUid == null || (data.recipientUid is string && data.recipientUid.size() <= 128)) &&
+             data.publicEncKeyB64 is string && data.publicEncKeyB64.size() >= 32 && data.publicEncKeyB64.size() <= 128 &&
+             data.publicSignKeyB64 is string && data.publicSignKeyB64.size() >= 32 && data.publicSignKeyB64.size() <= 128 &&
+             data.verifiedFingerprint is string && data.verifiedFingerprint.size() >= 16 && data.verifiedFingerprint.size() <= 128 &&
+             data.trustStatus is string && data.trustStatus in ['UNVERIFIED', 'VERIFIED', 'KEY_CHANGED', 'REVOKED'] &&
+             data.preferredChannels is list && data.preferredChannels.size() <= 8 &&
+             (data.preferredChannels.size() == 0 || data.preferredChannels[0] is string) &&
+             data.channelPolicy is string && data.channelPolicy in ['PRIMARY', 'FALLBACK', 'MULTI_CHANNEL'] &&
+             data.channelTargetsJson is string && data.channelTargetsJson.size() <= 2048 &&
+             (!('groupName' in data) || data.groupName == null || (data.groupName is string && data.groupName.size() <= 64)) &&
+             data.defaultRecipient is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidChannelConfig(data, userId) {
+      return data.keys().hasAll([
+               'userId', 'channelType', 'enabled', 'priority', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'channelType', 'enabled', 'priority', 'endpointUrl',
+               'bucketName', 'region', 'senderAddress', 'createdAt', 'updatedAt'
+             ]) &&
+             data.userId is string && data.userId == userId &&
+             data.channelType is string && data.channelType in ['RELAY_VAULT', 'S3_STORAGE', 'GMAIL', 'TELEGRAM', 'WHATSAPP', 'MESSENGER', 'MATRIX', 'SMTP'] &&
+             data.enabled is bool &&
+             data.priority is int && data.priority >= 0 && data.priority <= 100 &&
+             (!('endpointUrl' in data) || data.endpointUrl == null || (data.endpointUrl is string && data.endpointUrl.size() <= 512)) &&
+             (!('bucketName' in data) || data.bucketName == null || (data.bucketName is string && data.bucketName.size() <= 128)) &&
+             (!('region' in data) || data.region == null || (data.region is string && data.region.size() <= 64)) &&
+             (!('senderAddress' in data) || data.senderAddress == null || (data.senderAddress is string && data.senderAddress.size() <= 256)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidSecurityConfig(data, userId) {
+      return data.keys().hasAll([
+               'userId', 'securityLevel', 'stripExif', 'expiryHours', 'singleUseToken',
+               'requireVerifiedKeys', 'requirePasscode', 'requireBiometric',
+               'ephemeralLocalCleanup', 'forbidInsecureFallback', 'contextPolicyEnabled',
+               'timeWindowStartHour', 'timeWindowEndHour', 'geofenceEnabled',
+               'geofenceLat', 'geofenceLng', 'geofenceRadiusMeters',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'securityLevel', 'stripExif', 'expiryHours', 'singleUseToken',
+               'requireVerifiedKeys', 'requirePasscode', 'requireBiometric',
+               'ephemeralLocalCleanup', 'forbidInsecureFallback', 'contextPolicyEnabled',
+               'trustedWifiSsid', 'allowedRegion', 'timeWindowStartHour', 'timeWindowEndHour',
+               'geofenceEnabled', 'geofenceLat', 'geofenceLng', 'geofenceRadiusMeters',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.userId is string && data.userId == userId &&
+             data.securityLevel is int && data.securityLevel >= 1 && data.securityLevel <= 10 &&
+             data.stripExif is bool &&
+             data.expiryHours is int && data.expiryHours >= 0 && data.expiryHours <= 8760 &&
+             data.singleUseToken is bool &&
+             data.requireVerifiedKeys is bool &&
+             data.requirePasscode is bool &&
+             data.requireBiometric is bool &&
+             data.ephemeralLocalCleanup is bool &&
+             data.forbidInsecureFallback is bool &&
+             data.contextPolicyEnabled is bool &&
+             (!('trustedWifiSsid' in data) || data.trustedWifiSsid == null || (data.trustedWifiSsid is string && data.trustedWifiSsid.size() <= 128)) &&
+             (!('allowedRegion' in data) || data.allowedRegion == null || (data.allowedRegion is string && data.allowedRegion.size() <= 64)) &&
+             data.timeWindowStartHour is int && data.timeWindowStartHour >= 0 && data.timeWindowStartHour <= 23 &&
+             data.timeWindowEndHour is int && data.timeWindowEndHour >= 0 && data.timeWindowEndHour <= 23 &&
+             data.geofenceEnabled is bool &&
+             data.geofenceLat is number && data.geofenceLat >= -90 && data.geofenceLat <= 90 &&
+             data.geofenceLng is number && data.geofenceLng >= -180 && data.geofenceLng <= 180 &&
+             data.geofenceRadiusMeters is int && data.geofenceRadiusMeters >= 0 && data.geofenceRadiusMeters <= 500000 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidEncryptedPackage(data) {
+      return data.keys().hasAll([
+               'senderId', 'recipientUids', 'objectId', 'captureType', 'securityLevel',
+               'cipherSuite', 'ciphertextHashB64', 'ciphertextSizeBytes', 'storageMode',
+               'manifestJson', 'signatureB64', 'envelopesJson', 'passcodeRequired',
+               'deliveryStatus', 'deliveredChannels', 'expiresAtMs', 'singleUse',
+               'consumedCount', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'senderId', 'recipientUids', 'objectId', 'captureType', 'securityLevel',
+               'cipherSuite', 'ciphertextHashB64', 'ciphertextSizeBytes', 'storageMode',
+               'storageUrl', 'ciphertextInlineB64', 'chunkCount', 'manifestJson', 'signatureB64',
+               'envelopesJson', 'passcodeRequired', 'deliveryStatus', 'deliveredChannels',
+               'expiresAtMs', 'singleUse', 'consumedCount', 'createdAt', 'updatedAt'
+             ]) &&
+             data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 128 &&
+             data.recipientUids is list && data.recipientUids.size() >= 1 && data.recipientUids.size() <= 20 &&
+             data.recipientUids[0] is string &&
+             data.objectId is string && data.objectId.size() >= 8 && data.objectId.size() <= 128 &&
+             data.captureType is string && data.captureType in ['PHOTO', 'AUDIO', 'FILE'] &&
+             data.securityLevel is int && data.securityLevel >= 1 && data.securityLevel <= 10 &&
+             data.cipherSuite is string && data.cipherSuite.size() >= 8 && data.cipherSuite.size() <= 64 &&
+             data.ciphertextHashB64 is string && data.ciphertextHashB64.size() >= 32 && data.ciphertextHashB64.size() <= 128 &&
+             data.ciphertextSizeBytes is int && data.ciphertextSizeBytes >= 0 && data.ciphertextSizeBytes <= 1073741824 &&
+             data.storageMode is string && data.storageMode in ['FIRESTORE_INLINE', 'FIRESTORE_CHUNKED', 'S3_COMPATIBLE', 'LOCAL_OUTBOX'] &&
+             (!('storageUrl' in data) || data.storageUrl == null || (data.storageUrl is string && data.storageUrl.size() <= 1024)) &&
+             (!('ciphertextInlineB64' in data) || data.ciphertextInlineB64 == null || (data.ciphertextInlineB64 is string && data.ciphertextInlineB64.size() <= 750000)) &&
+             (!('chunkCount' in data) || data.chunkCount == null || (data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 100)) &&
+             data.manifestJson is string && data.manifestJson.size() >= 16 && data.manifestJson.size() <= 16384 &&
+             data.signatureB64 is string && data.signatureB64.size() >= 64 && data.signatureB64.size() <= 160 &&
+             data.envelopesJson is string && data.envelopesJson.size() >= 2 && data.envelopesJson.size() <= 65536 &&
+             data.passcodeRequired is bool &&
+             data.deliveryStatus is string && data.deliveryStatus in ['STORED', 'DELIVERING', 'DELIVERED', 'FAILED', 'EXPIRED', 'REVOKED'] &&
+             data.deliveredChannels is list && data.deliveredChannels.size() <= 8 &&
+             (data.deliveredChannels.size() == 0 || data.deliveredChannels[0] is string) &&
+             data.expiresAtMs is int && data.expiresAtMs >= 0 &&
+             data.singleUse is bool &&
+             data.consumedCount is int && data.consumedCount >= 0 && data.consumedCount <= 100000 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPackageChunk(data) {
+      return data.keys().hasAll([
+               'senderId', 'recipientUids', 'chunkIndex', 'dataB64', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'senderId', 'recipientUids', 'chunkIndex', 'dataB64', 'createdAt'
+             ]) &&
+             data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 128 &&
+             data.recipientUids is list && data.recipientUids.size() >= 1 && data.recipientUids.size() <= 20 &&
+             data.recipientUids[0] is string &&
+             data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex < 100 &&
+             data.dataB64 is string && data.dataB64.size() >= 1 && data.dataB64.size() <= 720000 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    // --- Collection Rules ---
+
+    // 1. Public Key Directory (Zero PII: only public crypto keys + user-chosen handle)
+    match /identities/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidPublicIdentity(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidPublicIdentity(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().keyVersion >= existing().keyVersion &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayHandle', 'publicEncKeyB64', 'publicSignKeyB64',
+                         'fingerprint', 'activeDeviceId', 'keyVersion',
+                         'pairingSaltB64', 'pairingVerifierB64', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+
+    // 2. User-Scoped Private Collections
+    match /users/{userId} {
+      allow read, write: if false;
+
+      match /devices/{deviceId} {
+        allow get: if isOwner(userId) && isValidId(deviceId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(deviceId) &&
+                         isValidEnrolledDevice(incoming(), userId);
+
+        // Terminal state locking: REVOKED device can never return to ACTIVE
+        allow update: if isOwner(userId) &&
+                         isValidId(deviceId) &&
+                         isValidEnrolledDevice(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         existing().status != 'REVOKED' &&
+                         (
+                           (incoming().diff(existing()).affectedKeys().hasOnly(['deviceName', 'updatedAt'])) ||
+                           (incoming().status == 'REVOKED' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+                         );
+
+        allow delete: if isOwner(userId) && isValidId(deviceId);
+      }
+
+      match /recipients/{recipientId} {
+        allow get: if isOwner(userId) && isValidId(recipientId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(recipientId) &&
+                         isValidRecipientProfile(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(recipientId) &&
+                         isValidRecipientProfile(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'displayName', 'recipientUid', 'publicEncKeyB64', 'publicSignKeyB64',
+                           'verifiedFingerprint', 'trustStatus', 'preferredChannels',
+                           'channelPolicy', 'channelTargetsJson', 'groupName',
+                           'defaultRecipient', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(recipientId);
+      }
+
+      match /channelConfigs/{channelId} {
+        allow get: if isOwner(userId) && isValidId(channelId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(channelId) &&
+                         isValidChannelConfig(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(channelId) &&
+                         isValidChannelConfig(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().channelType == existing().channelType &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'enabled', 'priority', 'endpointUrl', 'bucketName',
+                           'region', 'senderAddress', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(channelId);
+      }
+
+      match /securityConfig/{configId} {
+        allow get: if isOwner(userId) && isValidId(configId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(configId) &&
+                         isValidSecurityConfig(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(configId) &&
+                         isValidSecurityConfig(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'securityLevel', 'stripExif', 'expiryHours', 'singleUseToken',
+                           'requireVerifiedKeys', 'requirePasscode', 'requireBiometric',
+                           'ephemeralLocalCleanup', 'forbidInsecureFallback', 'contextPolicyEnabled',
+                           'trustedWifiSsid', 'allowedRegion', 'timeWindowStartHour', 'timeWindowEndHour',
+                           'geofenceEnabled', 'geofenceLat', 'geofenceLng', 'geofenceRadiusMeters',
+                           'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(configId);
+      }
+    }
+
+    // 3. Zero-Knowledge Encrypted Relay Packages
+    match /packages/{packageId} {
+      allow get: if isSignedIn() && isValidId(packageId) &&
+                    (existing().senderId == request.auth.uid || request.auth.uid in existing().recipientUids);
+
+      allow list: if isSignedIn() &&
+                     (resource.data.senderId == request.auth.uid || request.auth.uid in resource.data.recipientUids);
+
+      allow create: if isSignedIn() &&
+                       isValidId(packageId) &&
+                       incoming().senderId == request.auth.uid &&
+                       incoming().consumedCount == 0 &&
+                       isValidEncryptedPackage(incoming());
+
+      // Action-Based updates with Terminal State Locking (REVOKED / EXPIRED cannot be reactivated)
+      allow update: if isSignedIn() &&
+                       isValidId(packageId) &&
+                       isValidEncryptedPackage(incoming()) &&
+                       incoming().senderId == existing().senderId &&
+                       incoming().objectId == existing().objectId &&
+                       incoming().manifestJson == existing().manifestJson &&
+                       incoming().signatureB64 == existing().signatureB64 &&
+                       incoming().ciphertextHashB64 == existing().ciphertextHashB64 &&
+                       incoming().createdAt == existing().createdAt &&
+                       !(existing().deliveryStatus in ['REVOKED', 'EXPIRED']) &&
+                       (
+                         // Action 1: Sender updates delivery status / channels / storage mode
+                         (
+                           existing().senderId == request.auth.uid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'deliveryStatus', 'deliveredChannels', 'storageMode', 'storageUrl', 'updatedAt'
+                           ])
+                         ) ||
+                         // Action 2: Authorized recipient increments consumption counter on decrypt
+                         (
+                           request.auth.uid in existing().recipientUids &&
+                           incoming().consumedCount == existing().consumedCount + 1 &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['consumedCount', 'updatedAt'])
+                         )
+                       );
+
+      allow delete: if isSignedIn() && isValidId(packageId) && existing().senderId == request.auth.uid;
+
+      match /chunks/{chunkId} {
+        allow get: if isSignedIn() && isValidId(packageId) && isValidId(chunkId) &&
+                      (existing().senderId == request.auth.uid || request.auth.uid in existing().recipientUids);
+
+        allow list: if isSignedIn() && isValidId(packageId) &&
+                       (resource.data.senderId == request.auth.uid || request.auth.uid in resource.data.recipientUids);
+
+        allow create: if isSignedIn() && isValidId(packageId) && isValidId(chunkId) &&
+                         incoming().senderId == request.auth.uid &&
+                         isValidPackageChunk(incoming());
+
+        allow update: if false;
+
+        allow delete: if isSignedIn() && isValidId(packageId) && isValidId(chunkId) &&
+                         existing().senderId == request.auth.uid;
+      }
+    }
+  }
+}
