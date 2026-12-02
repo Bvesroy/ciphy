@@ -69,5 +69,5 @@ Firestore rules and tests are located at [`firestore.rules`](firestore.rules) an
 
 - **Local test execution**: `./gradlew testDebugUnitTest` could not be executed in the publishing environment because no Android SDK (`ANDROID_HOME` / `local.properties`) was installed on that host.
 - **Screenshots**: No emulator or device screenshots are included yet; diagrams in `docs/assets/` are SVG architecture and preview assets generated from the inspected codebase.
-- **License**: No `LICENSE` file is currently present in the repository. Add a license before accepting external contributions or distributing binaries.
+- **License**: Licensed under the [MIT License](LICENSE).
 - **Cryptographic scope**: Offline file encryption does not provide interactive Double Ratchet forward secrecy, and messaging transport providers still observe transport metadata (timestamps, sizes, and account endpoints), as documented in [`SecurityProfileCatalog.kt`](app/src/main/java/com/example/crypto/SecurityProfileCatalog.kt).
