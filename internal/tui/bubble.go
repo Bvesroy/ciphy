@@ -12,6 +12,7 @@ package tui
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"sort"
@@ -40,6 +41,7 @@ type uiState int
 const (
 	focusSidebar uiState = iota
 	focusChat
+	focusCodePrompt // masked room-code entry for code-protected rooms
 )
 
 const (
@@ -155,11 +157,12 @@ type model struct {
 	lastTyping time.Time
 
 	// Components.
-	list     list.Model
-	viewport viewport.Model
-	input    textinput.Model
-	help     help.Model
-	inited   bool
+	list      list.Model
+	viewport  viewport.Model
+	input     textinput.Model
+	codeInput textinput.Model
+	help      help.Model
+	inited    bool
 
 	// Sidebar extras.
 	unread   map[core.ConversationID]int
@@ -202,6 +205,13 @@ type msgsMsg []core.Message
 type errMsg error
 type sentMsg struct{ seq int64 }
 type tickMsg time.Time
+
+type codeResultMsg struct {
+	ok     bool
+	convID core.ConversationID
+	key    []byte
+	err    error
+}
 
 func runBubble(ctx context.Context, c *client.Client, cfg *client.Config, v *cryptoeng.Vault, openConv string) error {
 	syncCtx, cancel := context.WithCancel(ctx)
@@ -312,6 +322,12 @@ func (m *model) ensureInit() {
 	m.input.Placeholder = "Message #conv…  (enter ↵ send · tab panes)"
 	m.input.CharLimit = 4000
 	m.input.PlaceholderStyle = dimStyle
+
+	m.codeInput = textinput.New()
+	m.codeInput.Prompt = "Code: "
+	m.codeInput.Placeholder = "Enter room code…"
+	m.codeInput.EchoMode = textinput.EchoPassword
+	m.codeInput.CharLimit = 200
 
 	m.help = help.New()
 	m.applySize()
@@ -506,6 +522,21 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case errMsg:
 		m.err = msg.Error()
 		m.status = "error: " + m.err
+	case codeResultMsg:
+		if msg.ok {
+			if m.v != nil {
+				_ = m.v.Set("roomkey:"+string(msg.convID), base64.StdEncoding.EncodeToString(msg.key))
+			}
+			m.status = "Room unlocked"
+			m.setFocus(focusChat)
+			m.applySize()
+			if m.open != nil {
+				return m, m.loadMsgs(m.open.ID)
+			}
+			return m, nil
+		}
+		m.status = "Wrong room code — try again"
+		return m, nil
 	case tea.KeyMsg:
 		return m.handleKey(msg)
 	}
@@ -553,7 +584,7 @@ func (m *model) onMsgsLoaded(incoming []core.Message) tea.Cmd {
 	m.msgs = merged
 	if len(merged) > 0 {
 		last := merged[len(merged)-1]
-		m.previews[m.open.ID] = snippet(displayBody(m.v, m.cfg, last.Body, last.Encrypted, last.WrappedKeys), 40)
+		m.previews[m.open.ID] = snippet(displayBody(m.v, m.cfg, m.open.ID, last.Body, last.Encrypted, last.WrappedKeys), 40)
 		delete(m.unread, m.open.ID)
 		m.rebuildListItems()
 		m.refreshViewport(true)
@@ -621,7 +652,7 @@ func (m *model) handleEvent(ev core.Event) []tea.Cmd {
 			if m.cfg == nil || msg.SenderID != m.cfg.UserID {
 				m.unread[convID]++
 			}
-			m.previews[convID] = snippet(displayBody(m.v, m.cfg, msg.Body, msg.Encrypted, msg.WrappedKeys), 40)
+			m.previews[convID] = snippet(displayBody(m.v, m.cfg, convID, msg.Body, msg.Encrypted, msg.WrappedKeys), 40)
 			m.rebuildListItems()
 		}
 	case "typing":
@@ -656,6 +687,46 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		updated, cmd := m.list.Update(msg)
 		m.list = updated
 		m.cursor = m.list.Index()
+		return m, cmd
+	}
+
+	if m.state == focusCodePrompt {
+		switch msg.String() {
+		case "esc":
+			m.open = nil
+			m.codeInput.SetValue("")
+			m.setFocus(focusSidebar)
+			m.applySize()
+			m.refreshViewport(false)
+			return m, nil
+		case "enter":
+			code := m.codeInput.Value()
+			m.codeInput.SetValue("")
+			if m.open == nil {
+				return m, nil
+			}
+			conv := *m.open
+			return m, func() tea.Msg {
+				key, derr := cryptoeng.DeriveRoomKey(code, conv.CodeSalt)
+				if derr != nil {
+					return codeResultMsg{convID: conv.ID, err: derr}
+				}
+				ok := true
+				if msgs, lerr := m.c.ListMessages(m.ctx, conv.ID, 0, 5); lerr == nil {
+					for _, mm := range msgs {
+						if mm.Encrypted {
+							if _, derr := cryptoeng.DecryptWithRoomKey(key, mm.Body); derr != nil {
+								ok = false
+							}
+							break
+						}
+					}
+				}
+				return codeResultMsg{ok: ok, convID: conv.ID, key: key}
+			}
+		}
+		updated, cmd := m.codeInput.Update(msg)
+		m.codeInput = updated
 		return m, cmd
 	}
 
@@ -743,17 +814,41 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m *model) setFocus(f uiState) {
 	m.state = f
-	if f == focusChat {
+	m.input.Blur()
+	m.codeInput.Blur()
+	switch f {
+	case focusChat:
 		m.input.Focus()
-	} else {
-		m.input.Blur()
+	case focusCodePrompt:
+		m.codeInput.Focus()
 	}
 	m.help.ShowAll = false
+}
+
+// hasRoomKey reports whether a derived room key is cached in the vault.
+func (m *model) hasRoomKey(convID core.ConversationID) bool {
+	if m.v == nil {
+		return false
+	}
+	kb64, err := m.v.Get("roomkey:" + string(convID))
+	if err != nil {
+		return false
+	}
+	raw, err := base64.StdEncoding.DecodeString(kb64)
+	return err == nil && len(raw) == 32
 }
 
 // openConversation switches the main pane to cv, clears its unread badge
 // and loads history. Returns the load command.
 func (m *model) openConversation(cv core.Conversation) tea.Cmd {
+	if cv.CodeProtected && !m.hasRoomKey(cv.ID) {
+		m.open = &cv
+		m.codeInput.SetValue("")
+		m.setFocus(focusCodePrompt)
+		m.status = "Enter the room code to unlock " + convLabel(cv, m.cfg)
+		m.applySize()
+		return m.codeInput.Focus()
+	}
 	m.open = &cv
 	m.msgs = nil
 	delete(m.unread, cv.ID)
@@ -960,6 +1055,13 @@ func (m *model) typingView() string {
 }
 
 func (m *model) composerView() string {
+	if m.state == focusCodePrompt {
+		innerW := m.mainW - 2
+		if innerW < 10 {
+			innerW = 10
+		}
+		return composerFocusedStyle.Width(innerW).Render(m.codeInput.View())
+	}
 	style := composerBlurredStyle
 	if m.state == focusChat {
 		style = composerFocusedStyle

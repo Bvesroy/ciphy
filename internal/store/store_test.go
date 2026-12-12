@@ -183,8 +183,8 @@ func TestMigrateIdempotentVersioned(t *testing.T) {
 	var version int
 	must(t, db.QueryRowContext(ctx,
 		`SELECT COALESCE(MAX(version), 0) FROM schema_version`).Scan(&version))
-	if version != 1 {
-		t.Fatalf("schema_version = %d, want 1", version)
+	if version != latestVersion() {
+		t.Fatalf("schema_version = %d, want %d (latestVersion)", version, latestVersion())
 	}
 
 	// Every table the Store contract needs must exist after v1.

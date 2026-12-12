@@ -117,7 +117,7 @@ func (m *model) replyLine(msg core.Message, byID map[core.MessageID]core.Message
 	if !ok {
 		return ""
 	}
-	body := displayBody(m.v, m.cfg, target.Body, target.Encrypted, target.WrappedKeys)
+	body := displayBody(m.v, m.cfg, target.ConversationID, target.Body, target.Encrypted, target.WrappedKeys)
 	body = strings.Join(strings.Fields(body), " ")
 	body = truncate(body, 120)
 	return dimStyle.Render(fmt.Sprintf("↩ %s: %s", m.senderLabel(target.SenderID), body))
@@ -169,7 +169,7 @@ func (m *model) renderMessages(msgs []core.Message, width int) string {
 			b.WriteString(indent + deleted.Render("[message deleted]") + m.messageSuffix(msg) + "\n")
 			continue
 		}
-		body := displayBody(m.v, m.cfg, msg.Body, msg.Encrypted, msg.WrappedKeys)
+		body := displayBody(m.v, m.cfg, msg.ConversationID, msg.Body, msg.Encrypted, msg.WrappedKeys)
 		rendered := m.renderBodyMarkdown(msg, body, width-4)
 		// Glamour's document style indents; normalise by trimming trailing
 		// blank lines only (leading indent is kept, it reads as a margin).

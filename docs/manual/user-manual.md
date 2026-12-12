@@ -146,3 +146,17 @@ curl http://yourserver/metrics          # Prometheus exposition (protect it!)
 
 Interrupted downloads resume automatically when a chunk-aligned
 `<dest>.part` file exists (unencrypted files; SHA-256 verified at the end).
+
+## Code rooms (password-code encrypted rooms)
+
+Anyone with the room code can join and decrypt — no prior device pairing needed:
+
+```bash
+ciphy room create secretnest --code "correct horse battery staple"   # prompts if omitted
+# -> prints the room ID; share ID and code through separate channels
+ciphy room join <room-id> --code "correct horse battery staple"
+ciphy msg <room> "hello"        # encrypted with the room key (Argon2id-derived)
+ciphy history <room>            # decrypted locally; server only stores ciphertext
+```
+
+The server stores the ciphertext, a public salt, and a one-way verifier hash — never the code itself. Wrong codes are rejected (401) and join attempts are rate-limited. Use a 12+ character passphrase: a leaked verifier allows offline brute-force of weak codes. Leaving a room doesn't revoke code knowledge for already-captured ciphertext — rotate by creating a new room. In the TUI, opening a code room prompts for the code (masked); the derived key is cached in your vault (`0600`).

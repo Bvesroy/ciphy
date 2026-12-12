@@ -93,6 +93,7 @@ func (s *Server) handleSearchUsers(w http.ResponseWriter, r *http.Request) {
 var validConversationKinds = map[string]bool{
 	core.KindDM: true, core.KindGroup: true, core.KindCommunity: true,
 	core.KindChannel: true, core.KindRoomPublic: true, core.KindRoomPrivate: true,
+	core.KindCodeRoom: true,
 }
 
 var validMemberRoles = map[string]bool{
@@ -105,6 +106,11 @@ type createConversationRequest struct {
 	MemberUserIDs []core.UserID `json:"member_user_ids"`
 	E2EE          bool          `json:"e2ee"`
 	Public        bool          `json:"public"`
+	// Code-room fields (kind=code_room only; ignored for other kinds).
+	// CodeSalt is public (32 lowercase hex chars = 16 bytes); CodeVerifier
+	// is the server-only join proof (64 hex) and is never serialized back.
+	CodeSalt     string `json:"code_salt"`
+	CodeVerifier string `json:"code_verifier"`
 }
 
 func (s *Server) handleCreateConversation(w http.ResponseWriter, r *http.Request) {
@@ -122,6 +128,25 @@ func (s *Server) handleCreateConversation(w http.ResponseWriter, r *http.Request
 		writeErrorResponse(w, fmt.Errorf("%w: unknown conversation kind %q", core.ErrValidation, req.Kind))
 		return
 	}
+	// Code rooms require a public salt and a join verifier; they are
+	// code-protected regardless of the e2ee flag. For non-code kinds the
+	// code fields are ignored (never stored).
+	var codeSalt, codeVerifier string
+	codeProtected := false
+	if kind == core.KindCodeRoom {
+		codeSalt = strings.TrimSpace(req.CodeSalt)
+		codeVerifier = strings.TrimSpace(req.CodeVerifier)
+		if !isLowerHexOfLen(codeSalt, 32) {
+			writeErrorResponse(w, fmt.Errorf("%w: code_salt must be 32 lowercase hex chars", core.ErrValidation))
+			return
+		}
+		if !isHexOfLen(codeVerifier, 64) {
+			writeErrorResponse(w, fmt.Errorf("%w: code_verifier must be 64 hex chars", core.ErrValidation))
+			return
+		}
+		codeVerifier = strings.ToLower(codeVerifier)
+		codeProtected = true
+	}
 	seen := map[core.UserID]bool{me: true}
 	members := []core.Member{{UserID: me, Role: core.RoleOwner, JoinedAt: time.Now()}}
 	for _, uid := range req.MemberUserIDs {
@@ -137,15 +162,18 @@ func (s *Server) handleCreateConversation(w http.ResponseWriter, r *http.Request
 		members = append(members, core.Member{UserID: uid, Role: core.RoleMember, JoinedAt: time.Now()})
 	}
 	conv := &core.Conversation{
-		ID:        core.ConversationID(core.NewID()),
-		Kind:      kind,
-		Name:      strings.TrimSpace(req.Name),
-		OwnerID:   me,
-		Members:   members,
-		Public:    req.Public,
-		E2EE:      req.E2EE,
-		CreatedAt: time.Now(),
-		UpdatedAt: time.Now(),
+		ID:            core.ConversationID(core.NewID()),
+		Kind:          kind,
+		Name:          strings.TrimSpace(req.Name),
+		OwnerID:       me,
+		Members:       members,
+		Public:        req.Public,
+		E2EE:          req.E2EE,
+		CodeProtected: codeProtected,
+		CodeSalt:      codeSalt,
+		CodeVerifier:  codeVerifier,
+		CreatedAt:     time.Now(),
+		UpdatedAt:     time.Now(),
 	}
 	if err := s.store.CreateConversation(ctx, conv); err != nil {
 		writeErrorResponse(w, err)

@@ -34,7 +34,7 @@ const (
 
 	deviceCols = `id, user_id, name, x25519_public_key, ed25519_public_key, created_at, revoked_at`
 
-	convCols = `id, kind, name, owner_id, public, e2ee, created_at, updated_at`
+	convCols = `id, kind, name, owner_id, public, e2ee, created_at, updated_at, code_protected, code_salt, code_verifier`
 
 	// conversation_members columns scanned per member (conversation_id
 	// is the query predicate, not scanned).

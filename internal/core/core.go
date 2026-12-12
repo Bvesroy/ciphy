@@ -33,11 +33,15 @@ func NewID() string {
 
 // Conversation kinds.
 const (
-	KindDM          = "dm"
-	KindGroup       = "group"
-	KindCommunity   = "community"
-	KindChannel     = "channel"
-	KindRoomPublic  = "room_public"
+	KindDM         = "dm"
+	KindGroup      = "group"
+	KindCommunity  = "community"
+	KindChannel    = "channel"
+	KindRoomPublic = "room_public"
+	// KindCodeRoom is a password-code room: membership and message
+	// decryption both require the shared room code (see
+	// docs/architecture/interface-contract.md "Code rooms").
+	KindCodeRoom    = "code_room"
 	KindRoomPrivate = "room_private"
 )
 
@@ -115,15 +119,22 @@ type Member struct {
 // When E2EE is true the server stores only ciphertext in Message.Body and
 // Message.WrappedKeys carries per-recipient wrapped message keys.
 type Conversation struct {
-	ID        ConversationID `json:"id"`
-	Kind      string         `json:"kind"`
-	Name      string         `json:"name"`
-	OwnerID   UserID         `json:"owner_id"`
-	Members   []Member       `json:"members,omitempty"`
-	Public    bool           `json:"public,omitempty"`
-	E2EE      bool           `json:"e2ee,omitempty"`
-	CreatedAt time.Time      `json:"created_at"`
-	UpdatedAt time.Time      `json:"updated_at"`
+	ID      ConversationID `json:"id"`
+	Kind    string         `json:"kind"`
+	Name    string         `json:"name"`
+	OwnerID UserID         `json:"owner_id"`
+	Members []Member       `json:"members,omitempty"`
+	Public  bool           `json:"public,omitempty"`
+	E2EE    bool           `json:"e2ee,omitempty"`
+	// CodeProtected rooms (KindCodeRoom): messages are encrypted client-side
+	// under a key derived from the shared room code (Argon2id, CodeSalt).
+	// CodeSalt is public (hex, 16 bytes); CodeVerifier is a server-only
+	// hex(SHA-256(salt||code)) join proof, never serialized to clients.
+	CodeProtected bool      `json:"code_protected,omitempty"`
+	CodeSalt      string    `json:"code_salt,omitempty"`
+	CodeVerifier  string    `json:"-"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 // MemberByID returns the membership for u, or nil.

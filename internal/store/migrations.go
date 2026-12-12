@@ -61,6 +61,7 @@ type migration struct {
 // edit a shipped entry; add a new version instead.
 var migrations = []migration{
 	{version: 1, name: "initial schema", up: schemaV1},
+	{version: 2, name: "code rooms: code_protected, code_salt, code_verifier", up: schemaV2},
 }
 
 // latestVersion is the highest migration version this build knows.
@@ -314,4 +315,13 @@ CREATE TABLE IF NOT EXISTS webhooks (
 	created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_webhooks_owner ON webhooks(owner_id);
+`
+
+// schemaV2 adds code-room columns to conversations (additive only, per the
+// expand/contract rules in the package header). Existing rows get
+// code_protected=0 and empty salt/verifier, i.e. not code-protected.
+const schemaV2 = `
+ALTER TABLE conversations ADD COLUMN code_protected INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE conversations ADD COLUMN code_salt TEXT NOT NULL DEFAULT '';
+ALTER TABLE conversations ADD COLUMN code_verifier TEXT NOT NULL DEFAULT '';
 `

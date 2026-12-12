@@ -829,6 +829,49 @@ func (c *Client) AdminSetUserDisabled(ctx context.Context, userID core.UserID, d
 	return c.request(ctx, http.MethodPost, "/admin/users/"+pathEscape(string(userID))+"/disable", map[string]any{"disabled": disabled}, nil)
 }
 
+// CodeInfo is the public join metadata for a code room (no verifier).
+type CodeInfo struct {
+	ConversationID core.ConversationID `json:"conversation_id"`
+	Name           string              `json:"name"`
+	CodeProtected  bool                `json:"code_protected"`
+	CodeSalt       string              `json:"code_salt"`
+}
+
+// CreateCodeRoom creates a code-protected room. codeSalt/codeVerifier come
+// from cryptoeng (NewRoomSalt/RoomCodeVerifier); the code itself never
+// leaves this device.
+func (c *Client) CreateCodeRoom(ctx context.Context, name, codeSalt, codeVerifier string, memberIDs []core.UserID) (*core.Conversation, error) {
+	var conv core.Conversation
+	body := map[string]any{
+		"kind": core.KindCodeRoom, "name": name,
+		"code_salt": codeSalt, "code_verifier": codeVerifier,
+		"member_user_ids": memberIDs, "e2ee": false, "public": false,
+	}
+	if err := c.request(ctx, http.MethodPost, "/conversations", body, &conv); err != nil {
+		return nil, err
+	}
+	return &conv, nil
+}
+
+// GetCodeInfo fetches join metadata (salt) for a code room without membership.
+func (c *Client) GetCodeInfo(ctx context.Context, convID core.ConversationID) (*CodeInfo, error) {
+	var info CodeInfo
+	if err := c.request(ctx, http.MethodGet, "/conversations/"+pathEscape(string(convID))+"/code-info", nil, &info); err != nil {
+		return nil, err
+	}
+	return &info, nil
+}
+
+// JoinCodeRoom joins a code room by presenting the code verifier proof.
+func (c *Client) JoinCodeRoom(ctx context.Context, convID core.ConversationID, codeVerifier string) (*core.Conversation, error) {
+	var conv core.Conversation
+	body := map[string]any{"code_verifier": codeVerifier}
+	if err := c.request(ctx, http.MethodPost, "/conversations/"+pathEscape(string(convID))+"/join-code", body, &conv); err != nil {
+		return nil, err
+	}
+	return &conv, nil
+}
+
 // EditMessage replaces a message body (sender only).
 func (c *Client) EditMessage(ctx context.Context, id core.MessageID, body string) error {
 	return c.request(ctx, http.MethodPatch, "/messages/"+pathEscape(string(id)), map[string]any{"body": body}, nil)

@@ -3,6 +3,7 @@ package cli
 import (
 	"archive/tar"
 	"compress/gzip"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/Bvesroy/ciphy/internal/client"
 	"github.com/Bvesroy/ciphy/internal/core"
+	"github.com/Bvesroy/ciphy/internal/cryptoeng"
 )
 
 func newPinsCmd() *cobra.Command {
@@ -692,4 +694,136 @@ func newReadAllCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// --- code rooms (password-code encrypted rooms) ---------------------------
+
+func readRoomCode(cmd *cobra.Command, confirm bool) (string, error) {
+	for attempt := 0; attempt < 3; attempt++ {
+		code, err := readPasswordPrompt(cmd, "", "Room code: ")
+		if err != nil {
+			return "", err
+		}
+		if code == "" {
+			continue
+		}
+		if !confirm {
+			return code, nil
+		}
+		code2, err := readPasswordPrompt(cmd, "", "Confirm room code: ")
+		if err != nil {
+			return "", err
+		}
+		if code == code2 {
+			return code, nil
+		}
+		fmt.Fprintln(outW(cmd), "Codes did not match — please try again.")
+	}
+	return "", fmt.Errorf("room codes did not match")
+}
+
+func newRoomCmd() *cobra.Command {
+	cmd := &cobra.Command{Use: "room", Short: "Password-code encrypted rooms: create|join"}
+	var createCode string
+	var members []string
+	createCmd := &cobra.Command{
+		Use:   "create <name>",
+		Short: "Create a code-password encrypted room (share the room ID + code to invite others)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := loadApp(true)
+			if err != nil {
+				return err
+			}
+			code := createCode
+			if code == "" {
+				c, cerr := readRoomCode(cmd, true)
+				if cerr != nil {
+					return cerr
+				}
+				code = c
+			}
+			if len(code) < 6 {
+				return fmt.Errorf("room code must be at least 6 characters (12+ recommended passphrase)")
+			}
+			salt, err := cryptoeng.NewRoomSalt()
+			if err != nil {
+				return err
+			}
+			verifier, err := cryptoeng.RoomCodeVerifier(code, salt)
+			if err != nil {
+				return err
+			}
+			key, err := cryptoeng.DeriveRoomKey(code, salt)
+			if err != nil {
+				return err
+			}
+			ctx, cancel := ctxTimeout(30 * time.Second)
+			defer cancel()
+			var memberIDs []core.UserID
+			for _, m := range members {
+				uid, uerr := resolveUserID(ctx, a, m)
+				if uerr != nil {
+					return uerr
+				}
+				memberIDs = append(memberIDs, uid)
+			}
+			conv, err := a.cl.CreateCodeRoom(ctx, args[0], salt, verifier, memberIDs)
+			if err != nil {
+				return err
+			}
+			_ = a.vaultSet("roomkey:"+string(conv.ID), base64.StdEncoding.EncodeToString(key))
+			fmt.Fprintf(outW(cmd), "Code room %q created (id %s).\nShare the room ID and the code separately — anyone with the code can join and decrypt.\n", args[0], conv.ID)
+			return nil
+		},
+	}
+	createCmd.Flags().StringVar(&createCode, "code", "", "room code/passphrase (prompted when omitted)")
+	createCmd.Flags().StringArrayVar(&members, "member", nil, "initial member @username (repeatable)")
+	cmd.AddCommand(createCmd)
+
+	var joinCode string
+	joinCmd := &cobra.Command{
+		Use:   "join <room-id>",
+		Short: "Join a code room by entering its room code",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := loadApp(true)
+			if err != nil {
+				return err
+			}
+			ctx, cancel := ctxTimeout(30 * time.Second)
+			defer cancel()
+			convID := core.ConversationID(args[0])
+			info, err := a.cl.GetCodeInfo(ctx, convID)
+			if err != nil {
+				return err
+			}
+			code := joinCode
+			if code == "" {
+				c, cerr := readRoomCode(cmd, false)
+				if cerr != nil {
+					return cerr
+				}
+				code = c
+			}
+			verifier, err := cryptoeng.RoomCodeVerifier(code, info.CodeSalt)
+			if err != nil {
+				return err
+			}
+			conv, err := a.cl.JoinCodeRoom(ctx, convID, verifier)
+			if err != nil {
+				return err
+			}
+			key, err := cryptoeng.DeriveRoomKey(code, info.CodeSalt)
+			if err != nil {
+				return err
+			}
+			_ = a.vaultSet("roomkey:"+string(conv.ID), base64.StdEncoding.EncodeToString(key))
+			fmt.Fprintf(outW(cmd), "Joined room %s (%s). Messages are encrypted with your code — keep it safe.\n", conv.ID, info.Name)
+			return nil
+		},
+	}
+	joinCmd.Flags().StringVar(&joinCode, "code", "", "room code (prompted when omitted)")
+	cmd.AddCommand(joinCmd)
+	return cmd
 }

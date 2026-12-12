@@ -97,7 +97,7 @@ otherwise). Run "ciphy <command> --help" for details, or
 		newStatusCmd(), newDoctorCmd(), newVersionCmd(), newUpdateCmd(),
 		newUninstallCmd(), newDevCmd(),
 		newMsgCmd(), newSendCmd(), newChatCmd(), newConversationsCmd(),
-		newHistoryCmd(), newSearchCmd(), newSavedCmd(), newBookmarksCmd(), newPinsCmd(), newScheduledCmd(), newPasteCmd(), newSearchLocalCmd(), newBackupCmd(), newWhoCmd(), newAdminCmd(), newWebhookTestCmd(), newVoiceCmd(), newReadAllCmd(),
+		newHistoryCmd(), newSearchCmd(), newSavedCmd(), newBookmarksCmd(), newPinsCmd(), newScheduledCmd(), newPasteCmd(), newSearchLocalCmd(), newBackupCmd(), newWhoCmd(), newAdminCmd(), newWebhookTestCmd(), newVoiceCmd(), newReadAllCmd(), newRoomCmd(),
 		newSaveCmd(), newUnsaveCmd(), newBookmarkCmd(), newUnbookmarkCmd(),
 		newContactsCmd(), newPresenceCmd(),
 		newEditCmd(), newDeleteMsgCmd(), newPinCmd(), newReactCmd(),
@@ -630,6 +630,15 @@ func (a *app) displayBody(m *core.Message) string {
 	if !m.Encrypted {
 		return maybeUnwrapEnvelope(m.Body)
 	}
+	// Code rooms: decrypt with the cached room key (derived from the shared
+	// room code) when present.
+	if kb64, ok := a.vaultGet("roomkey:" + string(m.ConversationID)); ok {
+		if raw, derr := base64.StdEncoding.DecodeString(kb64); derr == nil && len(raw) == 32 {
+			if plain, derr := cryptoeng.DecryptWithRoomKey(raw, m.Body); derr == nil {
+				return maybeUnwrapEnvelope(plain)
+			}
+		}
+	}
 	if len(m.WrappedKeys) == 0 {
 		return "[encrypted message]"
 	}
@@ -660,6 +669,48 @@ type sendOpts struct {
 	ClientMsgID   string
 	E2EEDM        bool // for @user targets: create/use an E2EE DM instead of plaintext
 	ExpireHours   int  // file retention window for attached uploads (0 = none)
+}
+
+// roomKeyFor returns the decryption key for a code room: cached vault key
+// if present, otherwise prompt for the room code (with sanity check against
+// the latest encrypted message when history exists) and cache it.
+func (a *app) roomKeyFor(ctx context.Context, cmd *cobra.Command, conv *core.Conversation) ([]byte, error) {
+	if b64, ok := a.vaultGet("roomkey:" + string(conv.ID)); ok {
+		if raw, err := base64.StdEncoding.DecodeString(b64); err == nil && len(raw) == 32 {
+			return raw, nil
+		}
+	}
+	for attempt := 0; attempt < 3; attempt++ {
+		code, err := readPasswordPrompt(cmd, "", "Room code: ")
+		if err != nil {
+			return nil, err
+		}
+		if code == "" {
+			continue
+		}
+		key, err := cryptoeng.DeriveRoomKey(code, conv.CodeSalt)
+		if err != nil {
+			return nil, err
+		}
+		wrong := false
+		if msgs, lerr := a.cl.ListMessages(ctx, conv.ID, 0, 5); lerr == nil {
+			for _, m := range msgs {
+				if m.Encrypted {
+					if _, derr := cryptoeng.DecryptWithRoomKey(key, m.Body); derr != nil {
+						wrong = true
+					}
+					break
+				}
+			}
+		}
+		if wrong {
+			fmt.Fprintln(outW(cmd), "Wrong room code — try again.")
+			continue
+		}
+		_ = a.vaultSet("roomkey:"+string(conv.ID), base64.StdEncoding.EncodeToString(key))
+		return key, nil
+	}
+	return nil, fmt.Errorf("could not unlock room %q (wrong code?)", convLabel(conv, a.cfg.UserID))
 }
 
 // deliverText resolves the target, optionally uploads a file, encrypts for
@@ -700,8 +751,16 @@ func deliverText(ctx context.Context, cmd *cobra.Command, a *app, target, text s
 		return nil, err
 	}
 
-	if opts.E2EEDM && !conv.E2EE {
+	if opts.E2EEDM && !conv.E2EE && !conv.CodeProtected {
 		return nil, fmt.Errorf("--e2ee needs an @user target (creates an E2EE DM) or an existing E2EE conversation")
+	}
+	var roomKey []byte
+	if conv.CodeProtected {
+		rk, rerr := a.roomKeyFor(ctx, cmd, conv)
+		if rerr != nil {
+			return nil, rerr
+		}
+		roomKey = rk
 	}
 	fileIDs := []core.FileID(nil)
 	body := text
@@ -709,14 +768,18 @@ func deliverText(ctx context.Context, cmd *cobra.Command, a *app, target, text s
 	var uploaded *core.FileMeta
 	if opts.FilePath != "" {
 		if opts.EncryptFile {
-			if !conv.E2EE {
-				return nil, fmt.Errorf("--encrypt-file needs an E2EE conversation (this one is not E2EE): in v1 the file key travels inside the E2EE message envelope and cannot be wrapped for plaintext conversations")
+			switch {
+			case conv.CodeProtected:
+				fileKey = roomKey
+			case conv.E2EE:
+				k, kerr := cryptoeng.GenerateFileKey()
+				if kerr != nil {
+					return nil, fmt.Errorf("generate file key: %w", kerr)
+				}
+				fileKey = k
+			default:
+				return nil, fmt.Errorf("--encrypt-file needs an E2EE or code-protected conversation")
 			}
-			k, kerr := cryptoeng.GenerateFileKey()
-			if kerr != nil {
-				return nil, fmt.Errorf("generate file key: %w", kerr)
-			}
-			fileKey = k
 		}
 		meta, uerr := a.cl.UploadFileWithExpiry(ctx, conv.ID, opts.FilePath, fileKey, nil, opts.ExpireHours)
 		if uerr != nil {
@@ -741,6 +804,36 @@ func deliverText(ctx context.Context, cmd *cobra.Command, a *app, target, text s
 		FileIDs:       fileIDs,
 		ScheduledFor:  opts.ScheduledFor,
 		ClientMsgID:   clientMsgID,
+	}
+
+	if conv.CodeProtected {
+		ct, eerr := cryptoeng.EncryptWithRoomKey(roomKey, body)
+		if eerr != nil {
+			return nil, fmt.Errorf("encrypt message: %w", eerr)
+		}
+		so.Encrypted = true
+		so.WrappedKeys = nil
+		msg, serr := a.cl.SendText(ctx, conv.ID, ct, so)
+		if serr != nil && isConnErr(serr) {
+			entry := outboxEntry{
+				QueuedAt: time.Now(),
+				Message: core.Message{
+					ConversationID: conv.ID, ClientMsgID: clientMsgID,
+					Body: ct, Encrypted: true,
+					ReplyTo: so.ReplyTo, ForwardedFrom: so.ForwardedFrom,
+					FileIDs: fileIDs, ScheduledFor: opts.ScheduledFor,
+					SenderID: a.cfg.UserID,
+				},
+			}
+			if qerr := enqueueOutbox(a.home, entry); qerr == nil {
+				fmt.Fprintf(out, "Server unreachable — encrypted message queued in outbox.\n")
+				return nil, nil
+			}
+		}
+		if serr != nil {
+			return nil, serr
+		}
+		return msg, nil
 	}
 
 	if conv.E2EE {

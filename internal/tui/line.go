@@ -5,6 +5,7 @@ package tui
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"os"
 	"sort"
@@ -59,6 +60,19 @@ func runLine(ctx context.Context, c *client.Client, cfg *client.Config, v *crypt
 			if quit {
 				return nil
 			}
+			if current != nil && current.CodeProtected && !hasRoomKeyLine(v, current.ID) {
+				fmt.Fprintf(out, "Room code for %s: ", convLabel(*current, cfg))
+				codeLine, _ := in.ReadString('\n')
+				code := strings.TrimSpace(codeLine)
+				if code != "" {
+					if key, derr := cryptoeng.DeriveRoomKey(code, current.CodeSalt); derr == nil {
+						_ = v.Set("roomkey:"+string(current.ID), base64.StdEncoding.EncodeToString(key))
+						printLineHistory(ctx, c, cfg, v, current)
+					} else {
+						fmt.Fprintf(out, "error: %v\n", derr)
+					}
+				}
+			}
 		}
 		if err != nil {
 			return nil // EOF: clean exit (piped stdin)
@@ -91,7 +105,7 @@ func printLineHistory(ctx context.Context, c *client.Client, cfg *client.Config,
 		msgs[i], msgs[j] = msgs[j], msgs[i]
 	}
 	for _, m := range msgs {
-		body := displayBody(v, cfg, m.Body, m.Encrypted, m.WrappedKeys)
+		body := displayBody(v, cfg, m.ConversationID, m.Body, m.Encrypted, m.WrappedKeys)
 		if m.DeletedAt != nil {
 			body = "[deleted]"
 		}
@@ -167,7 +181,7 @@ func handleLineCommand(ctx context.Context, c *client.Client, cfg *client.Config
 			return false, err
 		}
 		for _, m := range msgs {
-			fmt.Fprintf(out, "[%s] %s: %s\n", m.ConversationID, m.SenderID, displayBody(v, cfg, m.Body, m.Encrypted, m.WrappedKeys))
+			fmt.Fprintf(out, "[%s] %s: %s\n", m.ConversationID, m.SenderID, displayBody(v, cfg, m.ConversationID, m.Body, m.Encrypted, m.WrappedKeys))
 		}
 	case "/upload":
 		if *current == nil {
@@ -237,4 +251,16 @@ func sendTextMaybeEncrypted(ctx context.Context, c *client.Client, _ *client.Con
 		return nil, err
 	}
 	return c.SendText(ctx, conv.ID, ct, client.SendOptions{Encrypted: true, WrappedKeys: wrapped})
+}
+
+func hasRoomKeyLine(v *cryptoeng.Vault, convID core.ConversationID) bool {
+	if v == nil {
+		return false
+	}
+	kb64, err := v.Get("roomkey:" + string(convID))
+	if err != nil {
+		return false
+	}
+	raw, err := base64.StdEncoding.DecodeString(kb64)
+	return err == nil && len(raw) == 32
 }

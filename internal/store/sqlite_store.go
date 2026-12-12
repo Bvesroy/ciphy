@@ -511,13 +511,14 @@ func (s *SQLiteStore) RevokeDeviceTokens(ctx context.Context, deviceID core.Devi
 
 func scanConversation(sc sqliteScanner) (*core.Conversation, error) {
 	var c core.Conversation
-	var pub, e2ee int
+	var pub, e2ee, codeProtected int
 	var created, updated string
-	if err := sc.Scan(&c.ID, &c.Kind, &c.Name, &c.OwnerID, &pub, &e2ee, &created, &updated); err != nil {
+	if err := sc.Scan(&c.ID, &c.Kind, &c.Name, &c.OwnerID, &pub, &e2ee, &created, &updated, &codeProtected, &c.CodeSalt, &c.CodeVerifier); err != nil {
 		return nil, err
 	}
 	c.Public = pub != 0
 	c.E2EE = e2ee != 0
+	c.CodeProtected = codeProtected != 0
 	c.CreatedAt = sqliteParseTime(created)
 	c.UpdatedAt = sqliteParseTime(updated)
 	return &c, nil
@@ -627,9 +628,9 @@ func (s *SQLiteStore) CreateConversation(ctx context.Context, c *core.Conversati
 	defer tx.Rollback() //nolint:errcheck // already committed on success paths
 
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO conversations (id, kind, name, owner_id, public, e2ee, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.ID, c.Kind, c.Name, c.OwnerID, boolInt(c.Public), boolInt(c.E2EE), sqliteFmtTime(c.CreatedAt), sqliteFmtTime(c.UpdatedAt)); err != nil {
+		`INSERT INTO conversations (id, kind, name, owner_id, public, e2ee, created_at, updated_at, code_protected, code_salt, code_verifier)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.ID, c.Kind, c.Name, c.OwnerID, boolInt(c.Public), boolInt(c.E2EE), sqliteFmtTime(c.CreatedAt), sqliteFmtTime(c.UpdatedAt), boolInt(c.CodeProtected), c.CodeSalt, c.CodeVerifier); err != nil {
 		return mapConstraintErr(err)
 	}
 	if err := insertMembers(ctx, tx, c.ID, members); err != nil {
@@ -654,7 +655,7 @@ func (s *SQLiteStore) GetConversation(ctx context.Context, id core.ConversationI
 
 func (s *SQLiteStore) ListConversationsByUser(ctx context.Context, userID core.UserID) ([]core.Conversation, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT c.id, c.kind, c.name, c.owner_id, c.public, c.e2ee, c.created_at, c.updated_at
+		`SELECT c.id, c.kind, c.name, c.owner_id, c.public, c.e2ee, c.created_at, c.updated_at, c.code_protected, c.code_salt, c.code_verifier
 		 FROM conversations c JOIN conversation_members m ON m.conversation_id = c.id
 		 WHERE m.user_id = ? ORDER BY c.updated_at DESC, c.id ASC`, userID)
 	if err != nil {
@@ -717,9 +718,9 @@ func (s *SQLiteStore) UpdateConversation(ctx context.Context, c *core.Conversati
 	defer tx.Rollback() //nolint:errcheck
 
 	res, err := tx.ExecContext(ctx,
-		`UPDATE conversations SET kind = ?, name = ?, owner_id = ?, public = ?, e2ee = ?, updated_at = ?
+		`UPDATE conversations SET kind = ?, name = ?, owner_id = ?, public = ?, e2ee = ?, updated_at = ?, code_protected = ?, code_salt = ?, code_verifier = ?
 		 WHERE id = ?`,
-		c.Kind, c.Name, c.OwnerID, boolInt(c.Public), boolInt(c.E2EE), sqliteFmtTime(c.UpdatedAt), c.ID)
+		c.Kind, c.Name, c.OwnerID, boolInt(c.Public), boolInt(c.E2EE), sqliteFmtTime(c.UpdatedAt), boolInt(c.CodeProtected), c.CodeSalt, c.CodeVerifier, c.ID)
 	n, err := sqliteRowsAffected(res, err)
 	if err != nil {
 		return err

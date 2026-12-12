@@ -22,14 +22,14 @@ func TestTruncate(t *testing.T) {
 
 func TestDisplayBodyPlainAndEncryptedNoKey(t *testing.T) {
 	cfg := &client.Config{DeviceID: "dev1"}
-	if got := displayBody(nil, cfg, "plain text", false, nil); got != "plain text" {
+	if got := displayBody(nil, cfg, "", "plain text", false, nil); got != "plain text" {
 		t.Fatalf("plain: %q", got)
 	}
-	if got := displayBody(nil, cfg, "AAAA", true, map[string]string{"dev1": "AAAA"}); got != "[encrypted message]" {
+	if got := displayBody(nil, cfg, "", "AAAA", true, map[string]string{"dev1": "AAAA"}); got != "[encrypted message]" {
 		t.Fatalf("encrypted no vault: %q", got)
 	}
 	v := cryptoeng.NewVault(filepath.Join(t.TempDir(), "vault"))
-	if got := displayBody(v, cfg, "AAAA", true, map[string]string{"dev1": "AAAA"}); got != "[encrypted message]" {
+	if got := displayBody(v, cfg, "", "AAAA", true, map[string]string{"dev1": "AAAA"}); got != "[encrypted message]" {
 		t.Fatalf("encrypted no keys: %q", got)
 	}
 }
@@ -54,7 +54,7 @@ func TestDisplayBodyDecrypts(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &client.Config{DeviceID: "dev-recip"}
-	if got := displayBody(v, cfg, ct, true, wrapped); got != "secret hello" {
+	if got := displayBody(v, cfg, "", ct, true, wrapped); got != "secret hello" {
 		t.Fatalf("decrypted: %q", got)
 	}
 }

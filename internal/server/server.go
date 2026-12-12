@@ -268,6 +268,8 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	route("POST", "/conversations/{id}/ban", s.handleBanMember)
 	route("POST", "/conversations/{id}/invites", s.handleCreateInvite)
 	route("POST", "/invites/{code}/join", s.handleJoinInvite)
+	route("GET", "/conversations/{id}/code-info", s.handleCodeInfo)
+	route("POST", "/conversations/{id}/join-code", s.handleJoinCode)
 
 	// Messages.
 	route("POST", "/conversations/{id}/messages", s.handleSendMessage)

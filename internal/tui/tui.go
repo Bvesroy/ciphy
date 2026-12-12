@@ -6,10 +6,12 @@ package tui
 
 import (
 	"context"
+	"encoding/base64"
 	"os"
 	"time"
 
 	"github.com/Bvesroy/ciphy/internal/client"
+	"github.com/Bvesroy/ciphy/internal/core"
 	"github.com/Bvesroy/ciphy/internal/cryptoeng"
 	"golang.org/x/term"
 )
@@ -35,10 +37,20 @@ func Run(ctx context.Context, c *client.Client, cfg *client.Config, v *cryptoeng
 	return runBubble(ctx, c, cfg, v, openConv)
 }
 
-// displayBody decrypts an E2EE message when this device holds its key.
-func displayBody(v *cryptoeng.Vault, cfg *client.Config, mBody string, encrypted bool, wrapped map[string]string) string {
+// displayBody decrypts an encrypted message: code-room key first (vault
+// "roomkey:<convID>"), then per-device wrapped keys.
+func displayBody(v *cryptoeng.Vault, cfg *client.Config, convID core.ConversationID, mBody string, encrypted bool, wrapped map[string]string) string {
 	if !encrypted {
 		return mBody
+	}
+	if v != nil {
+		if kb64, err := v.Get("roomkey:" + string(convID)); err == nil {
+			if raw, derr := base64.StdEncoding.DecodeString(kb64); derr == nil && len(raw) == 32 {
+				if plain, derr := cryptoeng.DecryptWithRoomKey(raw, mBody); derr == nil {
+					return plain
+				}
+			}
+		}
 	}
 	if v == nil {
 		return "[encrypted message]"
