@@ -690,6 +690,21 @@ func (m *model) loadConvs() tea.Msg {
 	if err != nil {
 		return errMsg(err)
 	}
+	// Resolve DM display names (server sets Name at creation, but older
+	// DMs may arrive nameless; the sidebar would otherwise show hex IDs).
+	for i := range convs {
+		if convs[i].Kind != core.KindDM || convs[i].Name != "" {
+			continue
+		}
+		for _, mem := range convs[i].Members {
+			if m.cfg != nil && mem.UserID != m.cfg.UserID {
+				if u, uerr := m.c.GetUser(m.ctx, mem.UserID); uerr == nil && u != nil && u.User.Username != "" {
+					convs[i].Name = u.User.Username
+				}
+				break
+			}
+		}
+	}
 	sort.Slice(convs, func(i, j int) bool { return convs[i].Name < convs[j].Name })
 	return convsMsg(convs)
 }
