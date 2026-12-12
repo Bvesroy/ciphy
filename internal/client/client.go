@@ -343,6 +343,9 @@ type registerRequest struct {
 	DeviceName       string `json:"device_name"`
 	X25519PublicKey  string `json:"x25519_public_key"`
 	Ed25519PublicKey string `json:"ed25519_public_key"`
+	NoPassword       bool   `json:"no_password,omitempty"`
+	ConnectSalt      string `json:"connect_salt,omitempty"`
+	ConnectVerifier  string `json:"connect_verifier,omitempty"`
 }
 
 type loginRequest struct {
@@ -356,21 +359,37 @@ type loginRequest struct {
 // Register creates an account and device, returning the session token. On
 // success the client's token is updated.
 func (c *Client) Register(ctx context.Context, username, displayName, password, deviceName, x25519Pub, ed25519Pub string) (*AuthResult, error) {
+	return c.RegisterWithOptions(ctx, username, displayName, password, deviceName, x25519Pub, ed25519Pub, false, "", "")
+}
+
+// RegisterWithOptions registers with optional no-password public mode and an
+// optional connect password (salt+verifier computed client-side via
+// cryptoeng.NewRoomSalt/RoomCodeVerifier; the code itself never leaves the
+// device).
+func (c *Client) RegisterWithOptions(ctx context.Context, username, displayName, password, deviceName, x25519Pub, ed25519Pub string, noPassword bool, connectSalt, connectVerifier string) (*AuthResult, error) {
 	var res AuthResult
-	err := c.request(ctx, http.MethodPost, "/auth/register", registerRequest{
-		Username:         username,
-		DisplayName:      displayName,
-		Password:         password,
-		DeviceName:       deviceName,
-		X25519PublicKey:  x25519Pub,
-		Ed25519PublicKey: ed25519Pub,
-	}, &res)
+	body := registerRequest{
+		Username: username, DisplayName: displayName, Password: password, DeviceName: deviceName,
+		X25519PublicKey: x25519Pub, Ed25519PublicKey: ed25519Pub,
+		NoPassword: noPassword, ConnectSalt: connectSalt, ConnectVerifier: connectVerifier,
+	}
+	err := c.request(ctx, http.MethodPost, "/auth/register", body, &res)
 	if err != nil {
 		return nil, err
 	}
-	if res.Token != "" {
-		c.setToken(res.Token)
+	c.setToken(res.Token)
+	return &res, nil
+}
+
+// Guest creates a temporary guest account (username guest-xxxxxx, expires
+// server-side after 24h). The returned token is the only credential.
+func (c *Client) Guest(ctx context.Context, deviceName, x25519Pub, ed25519Pub string) (*AuthResult, error) {
+	var res AuthResult
+	body := map[string]any{"device_name": deviceName, "x25519_public_key": x25519Pub, "ed25519_public_key": ed25519Pub}
+	if err := c.request(ctx, http.MethodPost, "/auth/guest", body, &res); err != nil {
+		return nil, err
 	}
+	c.setToken(res.Token)
 	return &res, nil
 }
 
@@ -514,16 +533,54 @@ func (c *Client) GetUser(ctx context.Context, id core.UserID) (*UserDetail, erro
 }
 
 // SearchUsers searches users by username/display-name substring.
-func (c *Client) SearchUsers(ctx context.Context, q string) ([]core.PublicUser, error) {
-	path := "/users/search"
-	if q != "" {
-		path += "?q=" + url.QueryEscape(q)
+// SearchUsersEx searches users; when connectVerifier is non-empty,
+// connect-protected users whose verifier matches are included.
+func (c *Client) SearchUsersEx(ctx context.Context, q, connectVerifier string) ([]core.PublicUser, error) {
+	path := "/users/search?q=" + url.QueryEscape(q)
+	if connectVerifier != "" {
+		path += "&connect_verifier=" + url.QueryEscape(connectVerifier)
 	}
 	var users []core.PublicUser
 	if err := c.request(ctx, http.MethodGet, path, nil, &users); err != nil {
 		return nil, err
 	}
 	return users, nil
+}
+
+// ConnectInfo is the public join metadata for a user (salt only, no verifier).
+type ConnectInfo struct {
+	UserID      core.UserID `json:"user_id"`
+	Username    string      `json:"username"`
+	ConnectSalt string      `json:"connect_salt"`
+	Protected   bool        `json:"protected"`
+}
+
+// ConnectInfo fetches connect metadata for a username (no membership needed).
+func (c *Client) ConnectInfo(ctx context.Context, username string) (*ConnectInfo, error) {
+	var info ConnectInfo
+	path := "/users/by-username/" + pathEscape(core.NormalizeUsername(username)) + "/connect-info"
+	if err := c.request(ctx, http.MethodGet, path, nil, &info); err != nil {
+		return nil, err
+	}
+	return &info, nil
+}
+
+// CreateDM finds-or-creates a DM, presenting a connect verifier when the
+// target is connect-protected (empty string for unprotected users).
+func (c *Client) CreateDM(ctx context.Context, userID core.UserID, codeVerifier string) (*core.Conversation, error) {
+	var conv core.Conversation
+	body := map[string]any{"user_id": userID}
+	if codeVerifier != "" {
+		body["code_verifier"] = codeVerifier
+	}
+	if err := c.request(ctx, http.MethodPost, "/conversations/dm", body, &conv); err != nil {
+		return nil, err
+	}
+	return &conv, nil
+}
+
+func (c *Client) SearchUsers(ctx context.Context, q string) ([]core.PublicUser, error) {
+	return c.SearchUsersEx(ctx, q, "")
 }
 
 // ListDevices lists the authenticated user's devices.
@@ -599,12 +656,7 @@ func (c *Client) CreateConversation(ctx context.Context, kind, name string, memb
 // FindOrCreateDM returns the DM conversation with userID, creating it when
 // none exists yet.
 func (c *Client) FindOrCreateDM(ctx context.Context, userID core.UserID) (*core.Conversation, error) {
-	var conv core.Conversation
-	err := c.request(ctx, http.MethodPost, "/conversations/dm", map[string]any{"user_id": userID}, &conv)
-	if err != nil {
-		return nil, err
-	}
-	return &conv, nil
+	return c.CreateDM(ctx, userID, "")
 }
 
 // AddMember adds a user to a conversation. An empty role defaults to "member".

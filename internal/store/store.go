@@ -26,6 +26,13 @@ type Store interface {
 	SearchUsers(ctx context.Context, query string, limit int) ([]core.User, error)
 	SetUserDisabled(ctx context.Context, id core.UserID, disabled bool) error
 	SetUserRole(ctx context.Context, id core.UserID, role string) error
+	// ListExpiredGuests returns non-disabled guest users whose expiry is
+	// before now (oldest expiry first). Used by the server scheduler purge.
+	ListExpiredGuests(ctx context.Context, now time.Time) ([]core.User, error)
+	// TombstoneUser disables a user and revokes its tokens and devices,
+	// deletes its presence, and removes all its conversation memberships.
+	// The user row and its messages are kept. Idempotent for existing users.
+	TombstoneUser(ctx context.Context, userID core.UserID) error
 
 	// Devices
 	CreateDevice(ctx context.Context, d *core.Device) error

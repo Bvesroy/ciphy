@@ -7,6 +7,7 @@
 package server
 
 import (
+	"context"
 	"crypto/subtle"
 	"fmt"
 	"net/http"
@@ -124,4 +125,43 @@ func (s *Server) handleJoinCode(w http.ResponseWriter, r *http.Request) {
 	}
 	conv.Members = append(conv.Members, member)
 	writeJSONResponse(w, http.StatusOK, conv)
+}
+
+// handleUserConnectInfo serves GET /users/by-username/{username}/connect-info.
+// Any authenticated user may fetch it; it reveals only existence + the public
+// salt (never the verifier), letting a connector compute the proof locally.
+func (s *Server) handleUserConnectInfo(w http.ResponseWriter, r *http.Request) {
+	username := core.NormalizeUsername(r.PathValue("username"))
+	u, err := s.store.GetUserByUsername(r.Context(), username)
+	if err != nil || u == nil || u.DisabledAt != nil {
+		writeErrorResponse(w, fmt.Errorf("%w: user not found", core.ErrNotFound))
+		return
+	}
+	writeJSONResponse(w, http.StatusOK, map[string]any{
+		"user_id":      u.ID,
+		"username":     u.Username,
+		"connect_salt": u.ConnectSalt,
+		"protected":    u.ConnectVerifier != "",
+	})
+}
+
+// purgeExpiredGuests tombstones expired guest accounts (hourly from the
+// scheduler loop). Tombstoned guests are disabled, token/device-revoked and
+// removed from conversations; their messages remain as history.
+func (s *Server) purgeExpiredGuests() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	guests, err := s.store.ListExpiredGuests(ctx, time.Now())
+	if err != nil {
+		s.logger.Debug("server: ListExpiredGuests failed", "error", err)
+		return
+	}
+	for i := range guests {
+		g := guests[i]
+		if terr := s.store.TombstoneUser(ctx, g.ID); terr != nil {
+			s.logger.Warn("server: tombstone guest failed", "user", g.Username, "error", terr)
+			continue
+		}
+		s.audit(ctx, "", "guest.purged", string(g.ID), "username="+g.Username)
+	}
 }

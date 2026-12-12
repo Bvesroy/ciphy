@@ -827,3 +827,36 @@ func newRoomCmd() *cobra.Command {
 	cmd.AddCommand(joinCmd)
 	return cmd
 }
+
+func newGuestCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "guest",
+		Short: "Create a temporary guest account (expires in 24h, no password)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			a, err := loadApp(false)
+			if err != nil {
+				return err
+			}
+			keys, err := a.loadKeys(true)
+			if err != nil {
+				return err
+			}
+			ctx, cancel := ctxTimeout(30 * time.Second)
+			defer cancel()
+			res, err := a.cl.Guest(ctx, defaultDeviceName(), keys.X25519PublicB64(), keys.Ed25519PublicB64())
+			if err != nil {
+				return err
+			}
+			if err := applyAuthResult(a, res); err != nil {
+				return err
+			}
+			exp := ""
+			if res.User.GuestExpiresAt != nil {
+				exp = " (expires " + fmtTime(*res.User.GuestExpiresAt) + ")"
+			}
+			fmt.Fprintf(outW(cmd), "Guest account @%s created%s. Run 'ciphy' to chat.\n", res.User.Username, exp)
+			return nil
+		},
+	}
+}

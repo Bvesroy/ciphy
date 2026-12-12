@@ -13,6 +13,7 @@ package tui
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -42,6 +43,27 @@ const (
 	focusSidebar uiState = iota
 	focusChat
 	focusCodePrompt // masked room-code entry for code-protected rooms
+	focusWelcome    // first-run card: login / signup / guest (no token yet)
+	focusPeopleSearch
+)
+
+// welcomeMode is the sub-screen inside focusWelcome.
+type welcomeMode int
+
+const (
+	welcomeMenu welcomeMode = iota
+	welcomeLogin
+	welcomeSignup
+)
+
+// codePurpose distinguishes the two uses of the masked code prompt: the
+// original code-room unlock, and the generalised connect-password prompt
+// for connect-protected people discovered via search.
+type codePurpose int
+
+const (
+	codeForRoom codePurpose = iota
+	codeForConnect
 )
 
 const (
@@ -133,6 +155,7 @@ var (
 	bindTab      = key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "switch pane"))
 	bindHelp     = key.NewBinding(key.WithKeys("?"), key.WithHelp("?", "help"))
 	bindQuit     = key.NewBinding(key.WithKeys("ctrl+c"), key.WithHelp("ctrl+c", "quit"))
+	bindPeople   = key.NewBinding(key.WithKeys("ctrl+k"), key.WithHelp("ctrl+k", "people"))
 	bindSend     = key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "send"))
 	bindScroll   = key.NewBinding(key.WithKeys("pgup", "pgdown"), key.WithHelp("pgup/pgdn", "scroll"))
 	bindBack     = key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "conversations"))
@@ -140,19 +163,56 @@ var (
 )
 
 type model struct {
-	ctx    context.Context
-	c      *client.Client
-	cfg    *client.Config
-	v      *cryptoeng.Vault
-	w, h   int
-	state  uiState
-	convs  []core.Conversation
-	cursor int // mirror of list.Index(), kept for tests/debugging
-	open   *core.Conversation
-	msgs   []core.Message
-	status string
-	err    string
-	quit   bool
+	ctx   context.Context
+	c     *client.Client
+	cfg   *client.Config
+	v     *cryptoeng.Vault
+	w, h  int
+	state uiState
+
+	// Auth (welcome screen): AuthResult is the last successful
+	// login/signup/guest result; cfg is mutated in place from it (see
+	// applyAuth) and persisted to cfgPath, so runBubble's locked
+	// signature (error only) can stay unchanged.
+	AuthResult *client.AuthResult
+	cfgPath    string
+	authBusy   bool
+
+	// Welcome sub-forms (tab cycles fields, enter submits, esc back).
+	welcomeMode   welcomeMode
+	welcomeIdx    int // menu selection: 0 login, 1 signup, 2 guest
+	authField     int // tab index within the active form
+	loginUser     textinput.Model
+	loginPass     textinput.Model
+	signupUser    textinput.Model
+	signupPass    textinput.Model
+	signupPass2   textinput.Model
+	signupConnect textinput.Model
+	// pendingWelcomeStatus, when set, survives the first convsMsg after
+	// auth (which would otherwise overwrite it with a count line) so the
+	// "Welcome @user" / temporary-guest status stays visible.
+	pendingWelcomeStatus bool
+
+	// People search (ctrl+k).
+	peopleInput     textinput.Model
+	peopleResults   []core.PublicUser
+	peoplePresence  map[core.UserID]string
+	peopleIdx       int
+	peopleSearched  bool
+	peopleSelecting bool
+
+	// Generalised code prompt (connect-password flavour).
+	codePurpose   codePurpose
+	connectTarget core.UserID
+	connectName   string
+	connectSalt   string
+	convs         []core.Conversation
+	cursor        int // mirror of list.Index(), kept for tests/debugging
+	open          *core.Conversation
+	msgs          []core.Message
+	status        string
+	err           string
+	quit          bool
 
 	lastTyping time.Time
 
@@ -213,15 +273,47 @@ type codeResultMsg struct {
 	err    error
 }
 
+type authResultMsg struct {
+	auth     *client.AuthResult
+	err      error
+	username string
+}
+
+// peopleExactMsg is the ConnectInfo answer for a username-targeted people
+// search / selection. A 404 err means "no such exact username" and the
+// caller falls back to listing SearchUsersEx results.
+type peopleExactMsg struct {
+	info  *client.ConnectInfo
+	err   error
+	query string
+}
+
+type peopleListMsg struct {
+	users    []core.PublicUser
+	presence map[core.UserID]string
+	err      error
+}
+
+type dmResultMsg struct {
+	conv *core.Conversation
+	err  error
+}
+
 func runBubble(ctx context.Context, c *client.Client, cfg *client.Config, v *cryptoeng.Vault, openConv string) error {
 	syncCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	initial := focusSidebar
+	if cfg == nil || cfg.Token == "" {
+		initial = focusWelcome
+	}
+	cfgPath, _ := client.DefaultConfigPath() // ignore error: Save("") defaults
 	m := &model{
 		ctx:         ctx,
 		c:           c,
 		cfg:         cfg,
 		v:           v,
-		state:       focusSidebar,
+		state:       initial,
+		cfgPath:     cfgPath,
 		status:      "loading…",
 		events:      make(chan core.Event, 64),
 		disc:        make(chan error, 1),
@@ -231,6 +323,9 @@ func runBubble(ctx context.Context, c *client.Client, cfg *client.Config, v *cry
 		unread:      map[core.ConversationID]int{},
 		previews:    map[core.ConversationID]string{},
 		glamCache:   map[string]string{},
+	}
+	if initial == focusWelcome {
+		m.status = "Choose an option to continue"
 	}
 	if openConv != "" {
 		m.status = "opening " + openConv
@@ -261,7 +356,7 @@ func runBubble(ctx context.Context, c *client.Client, cfg *client.Config, v *cry
 	if err != nil {
 		return err
 	}
-	if fm, ok := final.(*model); ok && fm.err != "" && fm.quit {
+	if fm, ok := final.(*model); ok && fm.err != "" && fm.quit && fm.state != focusWelcome {
 		return fmt.Errorf("%s", fm.err)
 	}
 	return nil
@@ -270,8 +365,12 @@ func runBubble(ctx context.Context, c *client.Client, cfg *client.Config, v *cry
 func (m *model) Init() tea.Cmd {
 	m.ensureInit()
 	cmds := []tea.Cmd{
-		m.loadConvs,
 		tea.Tick(200*time.Millisecond, func(t time.Time) tea.Msg { return tickMsg(t) }),
+	}
+	if m.state != focusWelcome {
+		// No token yet on the welcome card: listing conversations would
+		// only 401 and clobber the welcome status. Auth success loads.
+		cmds = append(cmds, m.loadConvs)
 	}
 	if m.state == focusChat {
 		cmds = append(cmds, m.input.Focus())
@@ -329,6 +428,28 @@ func (m *model) ensureInit() {
 	m.codeInput.EchoMode = textinput.EchoPassword
 	m.codeInput.CharLimit = 200
 
+	if m.peoplePresence == nil {
+		m.peoplePresence = map[core.UserID]string{}
+	}
+	newField := func(prompt, placeholder string, masked bool, limit int) textinput.Model {
+		ti := textinput.New()
+		ti.Prompt = prompt
+		ti.Placeholder = placeholder
+		if masked {
+			ti.EchoMode = textinput.EchoPassword
+		}
+		ti.CharLimit = limit
+		ti.Width = 30
+		return ti
+	}
+	m.loginUser = newField("Username: ", "username", false, 64)
+	m.loginPass = newField("Password: ", "password", true, 200)
+	m.signupUser = newField("Username: ", "username", false, 64)
+	m.signupPass = newField("Password: ", "(optional)", true, 200)
+	m.signupPass2 = newField("Confirm: ", "repeat password", true, 200)
+	m.signupConnect = newField("Connect: ", "(optional connect password)", true, 200)
+	m.peopleInput = newField("Search: ", "username or @name…", false, 64)
+
 	m.help = help.New()
 	m.applySize()
 }
@@ -368,7 +489,203 @@ func (m *model) rebuildListItems() {
 	m.cursor = m.list.Index()
 }
 
+// devicePubKeys returns this device's public keys, loading them from the
+// vault or generating+saving a fresh identity exactly like the CLI does
+// (internal/cli/root.go loadKeys). With no vault, keys are ephemeral to
+// this run (auth still succeeds; E2EE cannot decrypt later).
+func (m *model) devicePubKeys() (string, string, error) {
+	if m.v != nil {
+		if keys, err := m.v.LoadKeys(); err == nil && keys != nil {
+			return keys.X25519PublicB64(), keys.Ed25519PublicB64(), nil
+		}
+		keys, err := cryptoeng.GenerateDeviceKeys()
+		if err != nil {
+			return "", "", err
+		}
+		if err := m.v.SaveKeys(keys); err != nil {
+			return "", "", err
+		}
+		return keys.X25519PublicB64(), keys.Ed25519PublicB64(), nil
+	}
+	keys, err := cryptoeng.GenerateDeviceKeys()
+	if err != nil {
+		return "", "", err
+	}
+	return keys.X25519PublicB64(), keys.Ed25519PublicB64(), nil
+}
+
+// applyAuth folds a successful login/signup/guest into the shared cfg
+// pointer (mutating Token/UserID/DeviceID/Username works across the
+// runBubble boundary because cfg is a *client.Config) and persists it
+// best-effort. The client already adopted the token inside
+// Register/Login/Guest; SetToken is idempotent belt-and-braces.
+func (m *model) applyAuth(auth *client.AuthResult, username string) {
+	if auth == nil {
+		return
+	}
+	m.AuthResult = auth
+	m.err = ""
+	if m.cfg == nil {
+		m.cfg = &client.Config{}
+	}
+	if m.c != nil {
+		m.c.SetToken(auth.Token)
+		if m.cfg.ServerURL == "" {
+			m.cfg.ServerURL = m.c.BaseURL()
+		}
+	}
+	m.cfg.Token = auth.Token
+	m.cfg.UserID = auth.User.ID
+	m.cfg.DeviceID = auth.Device.ID
+	m.cfg.Username = auth.User.Username
+	if m.cfg.Username == "" {
+		m.cfg.Username = username
+	}
+	_ = m.cfg.Save(m.cfgPath) // empty path = default config path; ignore error
+}
+
+const tuiDeviceName = "ciphy-tui"
+
+func (m *model) loginCmd(username, password string) tea.Cmd {
+	return func() tea.Msg {
+		if m.c == nil {
+			return authResultMsg{err: errors.New("no client configured")}
+		}
+		xpub, edpub, err := m.devicePubKeys()
+		if err != nil {
+			return authResultMsg{err: err}
+		}
+		auth, err := m.c.Login(m.ctx, core.NormalizeUsername(username), password, tuiDeviceName, xpub, edpub)
+		return authResultMsg{auth: auth, err: err, username: core.NormalizeUsername(username)}
+	}
+}
+
+func (m *model) signupCmd(username, password, connect string) tea.Cmd {
+	return func() tea.Msg {
+		if m.c == nil {
+			return authResultMsg{err: errors.New("no client configured")}
+		}
+		xpub, edpub, err := m.devicePubKeys()
+		if err != nil {
+			return authResultMsg{err: err}
+		}
+		// Optional connect password: salt+verifier are computed here and
+		// only the verifier leaves the device (cryptoeng room helpers).
+		connectSalt, connectVerifier := "", ""
+		if connect != "" {
+			salt, serr := cryptoeng.NewRoomSalt()
+			if serr != nil {
+				return authResultMsg{err: serr}
+			}
+			verifier, verr := cryptoeng.RoomCodeVerifier(connect, salt)
+			if verr != nil {
+				return authResultMsg{err: verr}
+			}
+			connectSalt, connectVerifier = salt, verifier
+		}
+		uname := core.NormalizeUsername(username)
+		auth, err := m.c.RegisterWithOptions(m.ctx, uname, uname, password, tuiDeviceName, xpub, edpub,
+			password == "", connectSalt, connectVerifier)
+		return authResultMsg{auth: auth, err: err, username: uname}
+	}
+}
+
+func (m *model) guestCmd() tea.Cmd {
+	return func() tea.Msg {
+		if m.c == nil {
+			return authResultMsg{err: errors.New("no client configured")}
+		}
+		xpub, edpub, err := m.devicePubKeys()
+		if err != nil {
+			return authResultMsg{err: err}
+		}
+		auth, err := m.c.Guest(m.ctx, tuiDeviceName, xpub, edpub)
+		return authResultMsg{auth: auth, err: err}
+	}
+}
+
+// --- people search helpers -------------------------------------------------
+
+func isNotFound(err error) bool {
+	var apiErr *client.APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == 404
+}
+
+// peopleExactCmd resolves a username exactly via ConnectInfo. Protected
+// users are invisible to list search (a per-user salt means a search
+// verifier cannot be computed without fetching each candidate), so the
+// connect flow is username-targeted: exact hit -> (prompt code if
+// protected) -> CreateDM; miss (404) -> SearchUsersEx list display.
+func (m *model) peopleExactCmd(username string) tea.Cmd {
+	return func() tea.Msg {
+		if m.c == nil {
+			return peopleExactMsg{err: errors.New("no client configured"), query: username}
+		}
+		info, err := m.c.ConnectInfo(m.ctx, username)
+		return peopleExactMsg{info: info, err: err, query: username}
+	}
+}
+
+func (m *model) searchPeopleCmd(q string) tea.Cmd {
+	return func() tea.Msg {
+		if m.c == nil {
+			return peopleListMsg{err: errors.New("no client configured")}
+		}
+		users, err := m.c.SearchUsersEx(m.ctx, q, "")
+		if err != nil {
+			return peopleListMsg{err: err}
+		}
+		presence := map[core.UserID]string{}
+		if rows, perr := m.c.ListPresence(m.ctx); perr == nil {
+			for _, p := range rows {
+				presence[p.UserID] = p.Status
+			}
+		}
+		return peopleListMsg{users: users, presence: presence}
+	}
+}
+
+func (m *model) createDMCmd(userID core.UserID, verifier string) tea.Cmd {
+	return func() tea.Msg {
+		if m.c == nil {
+			return dmResultMsg{err: errors.New("no client configured")}
+		}
+		conv, err := m.c.CreateDM(m.ctx, userID, verifier)
+		return dmResultMsg{conv: conv, err: err}
+	}
+}
+
+// enterConnectPrompt generalises focusCodePrompt for a connect-protected
+// person: masked entry, then verifier -> CreateDM on submit.
+func (m *model) enterConnectPrompt(info *client.ConnectInfo) tea.Cmd {
+	m.codePurpose = codeForConnect
+	m.connectTarget = info.UserID
+	m.connectName = info.Username
+	m.connectSalt = info.ConnectSalt
+	m.codeInput.SetValue("")
+	m.codeInput.Prompt = "Connect password for @" + info.Username + ": "
+	m.codeInput.Placeholder = "Enter connect password…"
+	m.status = "Connect password for @" + info.Username + " required"
+	m.setFocus(focusCodePrompt)
+	m.applySize()
+	return m.codeInput.Focus()
+}
+
+// resetCodePrompt restores the code prompt to its room-code defaults.
+func (m *model) resetCodePrompt() {
+	m.codePurpose = codeForRoom
+	m.connectTarget = ""
+	m.connectName = ""
+	m.connectSalt = ""
+	m.codeInput.Prompt = "Code: "
+	m.codeInput.Placeholder = "Enter room code…"
+	m.codeInput.SetValue("")
+}
+
 func (m *model) loadConvs() tea.Msg {
+	if m.c == nil {
+		return errMsg(errors.New("no client configured"))
+	}
 	convs, err := m.c.ListConversations(m.ctx)
 	if err != nil {
 		return errMsg(err)
@@ -498,7 +815,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case convsMsg:
 		m.convs = msg
 		m.rebuildListItems()
-		m.status = fmt.Sprintf("%d conversations — tab switch pane · ? help · ctrl+c quit", len(msg))
+		if m.pendingWelcomeStatus {
+			m.pendingWelcomeStatus = false // keep "Welcome @user …" status
+		} else {
+			m.status = fmt.Sprintf("%d conversations — tab switch pane · ? help · ctrl+c quit", len(msg))
+		}
 		if m.pendingOpen != "" {
 			for i := range m.convs {
 				if string(m.convs[i].ID) == m.pendingOpen {
@@ -537,6 +858,97 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.status = "Wrong room code — try again"
 		return m, nil
+	case authResultMsg:
+		m.authBusy = false
+		if msg.err != nil || msg.auth == nil {
+			if msg.err == nil {
+				msg.err = errors.New("empty auth result")
+			}
+			m.err = msg.err.Error()
+			m.status = "error: " + m.err
+			return m, nil // stay on the form
+		}
+		m.applyAuth(msg.auth, msg.username)
+		m.err = ""
+		m.welcomeMode = welcomeMenu
+		username := m.cfg.Username
+		switch {
+		case msg.auth.User.Guest:
+			m.status = fmt.Sprintf("Welcome @%s — Temporary account — expires in 24h", username)
+		case msg.auth.User.NoPassword:
+			m.status = fmt.Sprintf("Welcome @%s — public account (no password)", username)
+		default:
+			m.status = "Welcome @" + username
+		}
+		m.pendingWelcomeStatus = true
+		m.setFocus(focusSidebar)
+		m.applySize()
+		return m, m.loadConvs
+	case peopleExactMsg:
+		if msg.err != nil {
+			if isNotFound(msg.err) {
+				// No user with exactly that username: list search hits.
+				return m, m.searchPeopleCmd(msg.query)
+			}
+			m.err = msg.err.Error()
+			m.status = "error: " + m.err
+			return m, nil
+		}
+		if msg.info == nil {
+			m.err = "user not found"
+			m.status = "error: " + m.err
+			return m, nil
+		}
+		if msg.info.Protected {
+			return m, m.enterConnectPrompt(msg.info)
+		}
+		return m, m.createDMCmd(msg.info.UserID, "")
+	case peopleListMsg:
+		if msg.err != nil {
+			m.err = msg.err.Error()
+			m.status = "error: " + m.err
+			return m, nil
+		}
+		m.err = ""
+		m.peopleResults = msg.users
+		if msg.presence != nil {
+			m.peoplePresence = msg.presence
+		}
+		if m.peoplePresence == nil {
+			m.peoplePresence = map[core.UserID]string{}
+		}
+		m.peopleIdx = 0
+		m.peopleSelecting = false
+		m.peopleSearched = true
+		m.status = fmt.Sprintf("%d people found", len(msg.users))
+		return m, nil
+	case dmResultMsg:
+		if msg.err != nil || msg.conv == nil {
+			if msg.err == nil {
+				msg.err = errors.New("empty conversation result")
+			}
+			m.err = msg.err.Error()
+			m.status = "error: " + m.err
+			if m.codePurpose == codeForConnect {
+				m.resetCodePrompt()
+				m.setFocus(focusPeopleSearch)
+				m.applySize()
+			}
+			return m, nil
+		}
+		m.err = ""
+		m.resetCodePrompt()
+		found := false
+		for _, cv := range m.convs {
+			if cv.ID == msg.conv.ID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			m.convs = append(m.convs, *msg.conv)
+		}
+		return m, m.openConversation(*msg.conv)
 	case tea.KeyMsg:
 		return m.handleKey(msg)
 	}
@@ -681,6 +1093,13 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.showHelp = false
 		return m, nil
 	}
+	if m.state == focusWelcome {
+		return m.handleWelcomeKey(msg)
+	}
+	if m.state == focusPeopleSearch {
+		return m.handlePeopleKey(msg)
+	}
+
 	// While filtering, every key belongs to the list's filter input
 	// (bubbles handles esc/enter acceptance there).
 	if m.state == focusSidebar && m.list.FilteringEnabled() && m.list.FilterState() == list.Filtering {
@@ -693,6 +1112,13 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.state == focusCodePrompt {
 		switch msg.String() {
 		case "esc":
+			if m.codePurpose == codeForConnect {
+				// Back to people search with results intact.
+				m.resetCodePrompt()
+				m.setFocus(focusPeopleSearch)
+				m.applySize()
+				return m, nil
+			}
 			m.open = nil
 			m.codeInput.SetValue("")
 			m.setFocus(focusSidebar)
@@ -702,6 +1128,23 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "enter":
 			code := m.codeInput.Value()
 			m.codeInput.SetValue("")
+			if m.codePurpose == codeForConnect {
+				if m.connectTarget == "" {
+					return m, nil
+				}
+				uid, salt := m.connectTarget, m.connectSalt
+				return m, func() tea.Msg {
+					verifier, verr := cryptoeng.RoomCodeVerifier(code, salt)
+					if verr != nil {
+						return dmResultMsg{err: verr}
+					}
+					if m.c == nil {
+						return dmResultMsg{err: errors.New("no client configured")}
+					}
+					conv, err := m.c.CreateDM(m.ctx, uid, verifier)
+					return dmResultMsg{conv: conv, err: err}
+				}
+			}
 			if m.open == nil {
 				return m, nil
 			}
@@ -728,6 +1171,14 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		updated, cmd := m.codeInput.Update(msg)
 		m.codeInput = updated
 		return m, cmd
+	}
+
+	if key.Matches(msg, bindPeople) {
+		m.peopleSelecting = false
+		m.err = ""
+		m.setFocus(focusPeopleSearch)
+		m.applySize()
+		return m, m.peopleInput.Focus()
 	}
 
 	switch msg.String() {
@@ -809,6 +1260,180 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return nil
 		})
 	}
+	return m, cmd
+}
+
+// --- welcome screen ----------------------------------------------------------
+
+// activeAuthInputs returns the form fields of the active welcome form in
+// tab order (nil on the menu).
+func (m *model) activeAuthInputs() []*textinput.Model {
+	switch m.welcomeMode {
+	case welcomeLogin:
+		return []*textinput.Model{&m.loginUser, &m.loginPass}
+	case welcomeSignup:
+		return []*textinput.Model{&m.signupUser, &m.signupPass, &m.signupPass2, &m.signupConnect}
+	default:
+		return nil
+	}
+}
+
+func (m *model) blurAuthInputs() {
+	for _, ti := range []*textinput.Model{&m.loginUser, &m.loginPass, &m.signupUser, &m.signupPass, &m.signupPass2, &m.signupConnect} {
+		ti.Blur()
+	}
+}
+
+// focusAuthField focuses the active form's authField-th input.
+func (m *model) focusAuthField() {
+	m.blurAuthInputs()
+	inputs := m.activeAuthInputs()
+	if len(inputs) == 0 {
+		return
+	}
+	m.authField = ((m.authField % len(inputs)) + len(inputs)) % len(inputs)
+	_ = inputs[m.authField].Focus()
+}
+
+func (m *model) authFail(msg string) (tea.Model, tea.Cmd) {
+	m.err = msg
+	m.status = "error: " + msg
+	return m, nil
+}
+
+func (m *model) handleWelcomeKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch m.welcomeMode {
+	case welcomeMenu:
+		switch msg.String() {
+		case "up", "k":
+			m.welcomeIdx = (m.welcomeIdx + 2) % 3
+		case "down", "j":
+			m.welcomeIdx = (m.welcomeIdx + 1) % 3
+		case "enter":
+			m.err = ""
+			switch m.welcomeIdx {
+			case 0:
+				m.welcomeMode = welcomeLogin
+				m.authField = 0
+				m.setFocus(focusWelcome)
+				m.focusAuthField()
+			case 1:
+				m.welcomeMode = welcomeSignup
+				m.authField = 0
+				m.setFocus(focusWelcome)
+				m.focusAuthField()
+			case 2:
+				if m.authBusy {
+					return m, nil
+				}
+				m.authBusy = true
+				m.status = "creating guest account…"
+				return m, m.guestCmd()
+			}
+		case "esc":
+			m.quit = true
+			if m.cancelSync != nil {
+				m.cancelSync()
+			}
+			return m, tea.Quit
+		}
+		return m, nil
+	default: // login / signup forms
+		inputs := m.activeAuthInputs()
+		if len(inputs) == 0 {
+			return m, nil
+		}
+		m.authField = ((m.authField % len(inputs)) + len(inputs)) % len(inputs)
+		switch msg.String() {
+		case "esc":
+			m.welcomeMode = welcomeMenu
+			m.authField = 0
+			m.err = ""
+			m.blurAuthInputs()
+			m.setFocus(focusWelcome)
+			m.status = "Choose an option to continue"
+			return m, nil
+		case "tab":
+			m.authField = (m.authField + 1) % len(inputs)
+			m.focusAuthField()
+			return m, nil
+		case "shift+tab":
+			m.authField = (m.authField + len(inputs) - 1) % len(inputs)
+			m.focusAuthField()
+			return m, nil
+		case "enter":
+			if m.authBusy {
+				return m, nil
+			}
+			if m.welcomeMode == welcomeLogin {
+				user := strings.TrimSpace(m.loginUser.Value())
+				if user == "" || m.loginPass.Value() == "" {
+					return m.authFail("Username and password required")
+				}
+				m.authBusy = true
+				m.err = ""
+				m.status = "logging in…"
+				return m, m.loginCmd(user, m.loginPass.Value())
+			}
+			user := strings.TrimSpace(m.signupUser.Value())
+			if user == "" {
+				return m.authFail("Username required")
+			}
+			pass := m.signupPass.Value()
+			if pass != "" && pass != m.signupPass2.Value() {
+				return m.authFail("Passwords do not match")
+			}
+			m.authBusy = true
+			m.err = ""
+			m.status = "creating account…"
+			return m, m.signupCmd(user, pass, m.signupConnect.Value())
+		}
+		updated, cmd := inputs[m.authField].Update(msg)
+		*inputs[m.authField] = updated
+		return m, cmd
+	}
+}
+
+// --- people search -----------------------------------------------------------
+
+func (m *model) handlePeopleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.setFocus(focusSidebar)
+		m.applySize()
+		m.refreshViewport(false)
+		return m, nil
+	case "up":
+		if len(m.peopleResults) > 0 {
+			m.peopleSelecting = true
+			if m.peopleIdx > 0 {
+				m.peopleIdx--
+			}
+		}
+		return m, nil
+	case "down":
+		if len(m.peopleResults) > 0 {
+			m.peopleSelecting = true
+			if m.peopleIdx < len(m.peopleResults)-1 {
+				m.peopleIdx++
+			}
+		}
+		return m, nil
+	case "enter":
+		if m.peopleSelecting && len(m.peopleResults) > 0 {
+			idx := clampInt(m.peopleIdx, 0, len(m.peopleResults)-1)
+			return m, m.peopleExactCmd(m.peopleResults[idx].Username)
+		}
+		q := strings.TrimSpace(strings.TrimPrefix(m.peopleInput.Value(), "@"))
+		if q == "" {
+			return m.authFail("Type a username, or search then pick a result")
+		}
+		m.status = "searching…"
+		return m, m.peopleExactCmd(q)
+	}
+	updated, cmd := m.peopleInput.Update(msg)
+	m.peopleInput = updated
+	m.peopleSelecting = false // fresh typing: Enter means exact-match again
 	return m, cmd
 }
 

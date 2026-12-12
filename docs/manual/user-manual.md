@@ -160,3 +160,25 @@ ciphy history <room>            # decrypted locally; server only stores cipherte
 ```
 
 The server stores the ciphertext, a public salt, and a one-way verifier hash — never the code itself. Wrong codes are rejected (401) and join attempts are rate-limited. Use a 12+ character passphrase: a leaked verifier allows offline brute-force of weak codes. Leaving a room doesn't revoke code knowledge for already-captured ciphertext — rotate by creating a new room. In the TUI, opening a code room prompts for the code (masked); the derived key is cached in your vault (`0600`).
+
+## Accounts: passwords, public accounts, guests, connect passwords
+
+`ciphy` with no arguments opens the TUI. If you're not signed in it shows a
+welcome screen: **Log in**, **Sign up**, or **Continue as guest**.
+
+- **Sign up** — username + password (10+ chars). Two optional extras:
+  - *No password* (blank password = public throwaway account): your device
+    token is the only credential; losing this device's config loses the account.
+  - *Connect password* (optional second secret): only people who enter this
+    code can find you in search or start a DM with you. Share it privately
+    with people you want to reach you. Independently protected from your
+    login password.
+- **Guest** (temporary account): instant `guest-xxxxxx` ID, no password,
+  expires after 24 hours (server-side), then it's tombstoned.
+- **Search people**: in the TUI press `ctrl+k`, type a username; online
+  status dots show who's around. Protected users appear only when you
+  search their exact username with their connect code — starting the chat
+  then prompts for that code (CLI: `ciphy contacts <name> --connect-code …`,
+  and DM commands prompt automatically on a 403).
+- CLI equivalents: `ciphy register <name>` (see `--help` for
+  `--no-password` / `--connect-code`), `ciphy guest`, `ciphy login <name>`.

@@ -24,6 +24,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -97,7 +98,7 @@ otherwise). Run "ciphy <command> --help" for details, or
 		newStatusCmd(), newDoctorCmd(), newVersionCmd(), newUpdateCmd(),
 		newUninstallCmd(), newDevCmd(),
 		newMsgCmd(), newSendCmd(), newChatCmd(), newConversationsCmd(),
-		newHistoryCmd(), newSearchCmd(), newSavedCmd(), newBookmarksCmd(), newPinsCmd(), newScheduledCmd(), newPasteCmd(), newSearchLocalCmd(), newBackupCmd(), newWhoCmd(), newAdminCmd(), newWebhookTestCmd(), newVoiceCmd(), newReadAllCmd(), newRoomCmd(),
+		newHistoryCmd(), newSearchCmd(), newSavedCmd(), newBookmarksCmd(), newPinsCmd(), newScheduledCmd(), newPasteCmd(), newSearchLocalCmd(), newBackupCmd(), newWhoCmd(), newAdminCmd(), newWebhookTestCmd(), newVoiceCmd(), newReadAllCmd(), newRoomCmd(), newGuestCmd(),
 		newSaveCmd(), newUnsaveCmd(), newBookmarkCmd(), newUnbookmarkCmd(),
 		newContactsCmd(), newPresenceCmd(),
 		newEditCmd(), newDeleteMsgCmd(), newPinCmd(), newReactCmd(),
@@ -513,6 +514,60 @@ func resolveUserID(ctx context.Context, a *app, arg string) (core.UserID, error)
 
 // resolveConv accepts: a numeric index into the conversation list, an
 // @username (find-or-create DM), a username, or a conversation ID.
+
+// dmWithConnect finds-or-creates a DM, handling connect-protected targets:
+// cached verifier first, then prompt for the connect code.
+func (a *app) dmWithConnect(ctx context.Context, uid core.UserID, username string) (*core.Conversation, error) {
+	conv, err := a.cl.FindOrCreateDM(ctx, uid)
+	if err == nil {
+		return conv, nil
+	}
+	if apiStatus(err) != 403 {
+		return nil, err
+	}
+	verifier := ""
+	if v, ok := a.vaultGet("connectver:" + string(uid)); ok {
+		verifier = v
+	}
+	if verifier == "" {
+		info, ierr := a.cl.ConnectInfo(ctx, username)
+		if ierr != nil {
+			return nil, err
+		}
+		if !info.Protected {
+			return nil, err
+		}
+		fake := &cobra.Command{}
+		fake.SetIn(os.Stdin)
+		fake.SetOut(os.Stdout)
+		code, perr := readPasswordPrompt(fake, "", "Connect password for @"+username+": ")
+		if perr != nil {
+			return nil, perr
+		}
+		if code == "" {
+			return nil, err
+		}
+		verifier, perr = cryptoeng.RoomCodeVerifier(code, info.ConnectSalt)
+		if perr != nil {
+			return nil, perr
+		}
+		_ = a.vaultSet("connectver:"+string(uid), verifier)
+	}
+	conv, err = a.cl.CreateDM(ctx, uid, verifier)
+	if err != nil {
+		return nil, err
+	}
+	return conv, nil
+}
+
+func apiStatus(err error) int {
+	var ae *client.APIError
+	if errors.As(err, &ae) {
+		return ae.StatusCode
+	}
+	return 0
+}
+
 func resolveConv(ctx context.Context, a *app, arg string) (*core.Conversation, error) {
 	arg = strings.TrimSpace(arg)
 	if arg == "" {
@@ -523,7 +578,7 @@ func resolveConv(ctx context.Context, a *app, arg string) (*core.Conversation, e
 		if err != nil {
 			return nil, err
 		}
-		return a.cl.FindOrCreateDM(ctx, uid)
+		return a.dmWithConnect(ctx, uid, strings.TrimPrefix(arg, "@"))
 	}
 	// Numeric index?
 	if isAllDigits(arg) {
@@ -542,7 +597,7 @@ func resolveConv(ctx context.Context, a *app, arg string) (*core.Conversation, e
 	// Bare username?
 	if !strings.Contains(arg, " ") {
 		if uid, err := resolveUserID(ctx, a, arg); err == nil {
-			return a.cl.FindOrCreateDM(ctx, uid)
+			return a.dmWithConnect(ctx, uid, arg)
 		}
 	}
 	return nil, fmt.Errorf("conversation %q not found (use an @username, an index from `ciphy conversations`, or a conversation ID)", arg)
@@ -1070,20 +1125,26 @@ func runInteractive(cmd *cobra.Command) error {
 		return err
 	}
 	out := outW(cmd)
+	ctx, cancel := ctxTimeout(30 * time.Second)
+	defer cancel()
+	if a.cfg.Token != "" {
+		if n := flushOutbox(ctx, a); n > 0 {
+			fmt.Fprintf(out, "Sent %d queued message(s) from the outbox.\n", n)
+		}
+	}
+	// Launch the TUI even when logged out: it opens on the welcome screen
+	// (login / sign-up / temporary guest). The guidance text below is only
+	// for non-TTY contexts where no TUI can run.
+	if TUIRunnerFunc != nil && os.Getenv("CIPHY_NO_TUI") == "" && isTTY(cmd) {
+		return TUIRunnerFunc(ctx, a.cl, a.cfg, a.vaultOpen(), "")
+	}
 	if a.cfg.Token == "" {
 		fmt.Fprintln(out, "Not logged in yet. Get started:")
 		fmt.Fprintln(out, "  ciphy register <username>   # create an account on "+a.cfg.ServerURL)
 		fmt.Fprintln(out, "  ciphy login <username>      # sign in to an existing account")
+		fmt.Fprintln(out, "  ciphy guest                 # temporary account, no password")
 		fmt.Fprintln(out, "  ciphy --help                # all commands")
 		return nil
-	}
-	ctx, cancel := ctxTimeout(30 * time.Second)
-	defer cancel()
-	if n := flushOutbox(ctx, a); n > 0 {
-		fmt.Fprintf(out, "Sent %d queued message(s) from the outbox.\n", n)
-	}
-	if TUIRunnerFunc != nil && os.Getenv("CIPHY_NO_TUI") == "" && isTTY(cmd) {
-		return TUIRunnerFunc(ctx, a.cl, a.cfg, a.vaultOpen(), "")
 	}
 	if os.Getenv("CIPHY_NO_TUI") != "" {
 		fmt.Fprintln(out, "(CIPHY_NO_TUI set — line mode)")

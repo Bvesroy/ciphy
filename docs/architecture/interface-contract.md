@@ -154,3 +154,28 @@ the room). Endpoints:
 - `POST /conversations {kind:"code_room", name, code_salt, code_verifier, member_user_ids?}`
 - `GET /conversations/{id}/code-info` (any authenticated user; returns `{conversation_id,name,code_protected,code_salt}` — lets a joiner fetch the salt without membership; conversation IDs are 128-bit unguessable)
 - `POST /conversations/{id}/join-code {code_verifier}` → 200 conversation (member added) / 401 invalid code (rate-limited) / 404 not a code room
+
+## Identity, guests, public & connect-protected accounts (2026-12-12)
+
+Account kinds (mutually documented, combinable where noted):
+- **Password account** (default): Argon2id password login as before (register min length now 10).
+- **Public no-password account**: `POST /auth/register` with `no_password:true` and empty
+  password. Server stores a hash of random bytes (no usable password); the issued bearer
+  token (stored by the client) is the only credential — losing it loses the account
+  (by design, like a throwaway). Discoverable in search unless connect-protected.
+- **Temporary guest**: `POST /auth/guest {device_name,x25519_public_key,ed25519_public_key}`
+  → username `guest-xxxxxx`, `guest:true`, expires +24h. Auth middleware rejects expired
+  guests (401); scheduler tombstones expired guests (disable + revoke tokens/devices +
+  remove memberships; user row remains, excluded from search).
+- **Connect password** (optional second secret, independent of login password):
+  register accepts `connect_salt` (32 hex) + `connect_verifier` (64 hex =
+  SHA256(salt||code), computed client-side via cryptoeng.RoomCodeVerifier).
+  Users with a verifier are **hidden from search** and DM creation requires the proof:
+  - `GET /users/search?q=&connect_verifier=` — protected users included only when the
+    supplied verifier matches theirs (constant-time compare); unprotected always included.
+  - `GET /users/by-username/{username}/connect-info` (auth required) →
+    `{user_id,username,connect_salt,protected}` — lets a connector fetch the salt to
+    compute the verifier locally. Leaks existence+salt only (salt is public by design).
+  - `POST /conversations/dm {user_id, code_verifier?}` — if target is connect-protected
+    and verifier missing/wrong → 403. Rate-limited like join-code.
+- Disabled users are excluded from search and connect-info (404).

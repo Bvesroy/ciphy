@@ -62,6 +62,7 @@ type migration struct {
 var migrations = []migration{
 	{version: 1, name: "initial schema", up: schemaV1},
 	{version: 2, name: "code rooms: code_protected, code_salt, code_verifier", up: schemaV2},
+	{version: 3, name: "identity: guest, guest_expires_at, no_password, connect_salt, connect_verifier", up: schemaV3},
 }
 
 // latestVersion is the highest migration version this build knows.
@@ -324,4 +325,17 @@ const schemaV2 = `
 ALTER TABLE conversations ADD COLUMN code_protected INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE conversations ADD COLUMN code_salt TEXT NOT NULL DEFAULT '';
 ALTER TABLE conversations ADD COLUMN code_verifier TEXT NOT NULL DEFAULT '';
+`
+
+// schemaV3 adds identity columns to users (additive only). guest_expires_at
+// is nullable TEXT in the fixed-width RFC3339Nano encoding used for every
+// other time column (see schema.go), so NULL means "no expiry" and string
+// comparison is chronological. Existing rows are password accounts:
+// guest=0, no_password=0, empty connect salt/verifier.
+const schemaV3 = `
+ALTER TABLE users ADD COLUMN guest INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN guest_expires_at TEXT;
+ALTER TABLE users ADD COLUMN no_password INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN connect_salt TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN connect_verifier TEXT NOT NULL DEFAULT '';
 `

@@ -30,7 +30,7 @@ package store
 // Scan-order column lists. msgCols/fileCols are reused (via
 // prefixedMsgCols) for aliased joins in SearchMessages/ListEntries.
 const (
-	userCols = `id, username, display_name, role, password_hash, created_at, disabled_at`
+	userCols = `id, username, display_name, role, password_hash, created_at, disabled_at, guest, guest_expires_at, no_password, connect_salt, connect_verifier`
 
 	deviceCols = `id, user_id, name, x25519_public_key, ed25519_public_key, created_at, revoked_at`
 

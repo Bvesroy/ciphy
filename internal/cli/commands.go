@@ -31,14 +31,15 @@ import (
 
 	"github.com/Bvesroy/ciphy/internal/client"
 	"github.com/Bvesroy/ciphy/internal/core"
+	"github.com/Bvesroy/ciphy/internal/cryptoeng"
 )
 
 // ---------------------------------------------------------------------------
 // Client adapter helpers (assumed signatures — patch here if they differ)
 // ---------------------------------------------------------------------------
 
-func authRegisterCall(ctx context.Context, c *client.Client, username, displayName, password, deviceName, xPub, ePub string) (*client.AuthResult, error) {
-	return c.Register(ctx, username, displayName, password, deviceName, xPub, ePub)
+func authRegisterFullCall(ctx context.Context, c *client.Client, username, displayName, password, deviceName, xPub, ePub string, noPassword bool, connectSalt, connectVerifier string) (*client.AuthResult, error) {
+	return c.RegisterWithOptions(ctx, username, displayName, password, deviceName, xPub, ePub, noPassword, connectSalt, connectVerifier)
 }
 
 func authLoginCall(ctx context.Context, c *client.Client, username, password, deviceName, xPub, ePub string) (*client.AuthResult, error) {
@@ -99,7 +100,8 @@ func ensureServerListed(cfg *client.Config) {
 }
 
 func newRegisterCmd() *cobra.Command {
-	var password, display, deviceName string
+	var password, display, deviceName, connectCode string
+	var noPassword bool
 	cmd := &cobra.Command{
 		Use:   "register <username>",
 		Short: "Create an account on the configured server",
@@ -109,12 +111,48 @@ func newRegisterCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			pw, err := readPasswordConfirmed(cmd, password)
-			if err != nil {
-				return err
+			pw := ""
+			if noPassword {
+				if password != "" {
+					return fmt.Errorf("--no-password cannot be combined with --password")
+				}
+			} else {
+				p, err := readPasswordConfirmed(cmd, password)
+				if err != nil {
+					return err
+				}
+				pw = p
+				if pw == "" {
+					return fmt.Errorf("empty password")
+				}
 			}
-			if pw == "" {
-				return fmt.Errorf("empty password")
+			if connectCode == "" && isTTY(cmd) {
+				prompted, perr := readPasswordPrompt(cmd, "", "Connect password (blank = discoverable by everyone): ")
+				if perr != nil {
+					return perr
+				}
+				if prompted != "" {
+					conf, cerr := readPasswordPrompt(cmd, "", "Confirm connect password: ")
+					if cerr != nil {
+						return cerr
+					}
+					if prompted != conf {
+						return fmt.Errorf("connect passwords did not match")
+					}
+					connectCode = prompted
+				}
+			}
+			connectSalt, connectVerifier := "", ""
+			if connectCode != "" {
+				salt, serr := cryptoeng.NewRoomSalt()
+				if serr != nil {
+					return serr
+				}
+				verifier, verr := cryptoeng.RoomCodeVerifier(connectCode, salt)
+				if verr != nil {
+					return verr
+				}
+				connectSalt, connectVerifier = salt, verifier
 			}
 			username := core.NormalizeUsername(args[0])
 			if display == "" {
@@ -129,7 +167,7 @@ func newRegisterCmd() *cobra.Command {
 			}
 			ctx, cancel := ctxTimeout(30 * time.Second)
 			defer cancel()
-			res, err := authRegisterCall(ctx, a.cl, username, display, pw, deviceName, keys.X25519PublicB64(), keys.Ed25519PublicB64())
+			res, err := authRegisterFullCall(ctx, a.cl, username, display, pw, deviceName, keys.X25519PublicB64(), keys.Ed25519PublicB64(), noPassword, connectSalt, connectVerifier)
 			if err != nil {
 				return fmt.Errorf("register: %w", err)
 			}
@@ -141,6 +179,8 @@ func newRegisterCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&password, "password", "", "password (prefer interactive prompt or CIPHY_PASSWORD env)")
+	cmd.Flags().BoolVar(&noPassword, "no-password", false, "create a PUBLIC account with no password (the device token saved here is the only credential; losing this config loses the account)")
+	cmd.Flags().StringVar(&connectCode, "connect-code", "", "optional connect password: only people who enter this code can find/chat with you")
 	cmd.Flags().StringVar(&display, "display-name", "", "display name (default: username as typed)")
 	cmd.Flags().StringVar(&deviceName, "device-name", "", "device name registered with the server")
 	return cmd
@@ -1201,7 +1241,8 @@ func newReadCmd() *cobra.Command {
 // ---------------------------------------------------------------------------
 
 func newContactsCmd() *cobra.Command {
-	return &cobra.Command{
+	var connectCode string
+	cmd := &cobra.Command{
 		Use:   "contacts [search]",
 		Short: "Search users on this server",
 		Args:  cobra.MaximumNArgs(1),
@@ -1216,7 +1257,20 @@ func newContactsCmd() *cobra.Command {
 			}
 			ctx, cancel := ctxTimeout(20 * time.Second)
 			defer cancel()
-			users, err := a.cl.SearchUsers(ctx, q)
+			var users []core.PublicUser
+			if connectCode != "" && q != "" {
+				if info, ierr := a.cl.ConnectInfo(ctx, q); ierr == nil && info.Protected {
+					verifier, verr := cryptoeng.RoomCodeVerifier(connectCode, info.ConnectSalt)
+					if verr != nil {
+						return verr
+					}
+					users, err = a.cl.SearchUsersEx(ctx, q, verifier)
+				} else {
+					users, err = a.cl.SearchUsers(ctx, q)
+				}
+			} else {
+				users, err = a.cl.SearchUsers(ctx, q)
+			}
 			if err != nil {
 				return err
 			}
@@ -1226,11 +1280,20 @@ func newContactsCmd() *cobra.Command {
 				return nil
 			}
 			for _, u := range users {
-				fmt.Fprintf(out, "@%-24s %-24s role=%s id=%s\n", u.Username, u.DisplayName, u.Role, u.ID)
+				tags := ""
+				if u.Guest {
+					tags += " [guest]"
+				}
+				if u.NoPassword {
+					tags += " [no-password]"
+				}
+				fmt.Fprintf(out, "@%-24s %-24s role=%s%s id=%s\n", u.Username, u.DisplayName, u.Role, tags, u.ID)
 			}
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&connectCode, "connect-code", "", "connect password for a protected user you are searching for by exact username")
+	return cmd
 }
 
 var presenceStatuses = map[string]bool{"online": true, "away": true, "dnd": true, "offline": true}

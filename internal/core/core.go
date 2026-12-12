@@ -79,6 +79,21 @@ type User struct {
 	PasswordHash string     `json:"-"`
 	CreatedAt    time.Time  `json:"created_at"`
 	DisabledAt   *time.Time `json:"disabled_at,omitempty"`
+	// Guest is a temporary account (24h): GuestExpiresAt bounds its life;
+	// expired guests are rejected by auth middleware and purged by the
+	// server scheduler (tombstoned: disabled, tokens/devices revoked).
+	Guest          bool       `json:"guest,omitempty"`
+	GuestExpiresAt *time.Time `json:"guest_expires_at,omitempty"`
+	// NoPassword marks a public throwaway account: no usable login
+	// password exists (server stores a hash of random bytes); the issued
+	// device token is the only credential. Discoverable in search.
+	NoPassword bool `json:"no_password,omitempty"`
+	// ConnectSalt/ConnectVerifier implement the optional second secret
+	// ("connect password"): users who set one are hidden from search and
+	// DM creation requires presenting the verifier. Salt is public hex;
+	// verifier is HEX(SHA256(salt||connectCode)), never serialized.
+	ConnectSalt     string `json:"connect_salt,omitempty"`
+	ConnectVerifier string `json:"-"`
 }
 
 // PublicUser is the client-facing projection of User (device keys excluded).
@@ -87,11 +102,13 @@ type PublicUser struct {
 	Username    string `json:"username"`
 	DisplayName string `json:"display_name"`
 	Role        string `json:"role"`
+	Guest       bool   `json:"guest,omitempty"`
+	NoPassword  bool   `json:"no_password,omitempty"`
 }
 
 // ToPublic projects a User for clients.
 func (u *User) ToPublic() PublicUser {
-	return PublicUser{ID: u.ID, Username: u.Username, DisplayName: u.DisplayName, Role: u.Role}
+	return PublicUser{ID: u.ID, Username: u.Username, DisplayName: u.DisplayName, Role: u.Role, Guest: u.Guest, NoPassword: u.NoPassword}
 }
 
 // Device is one registered client installation with its own keypair.

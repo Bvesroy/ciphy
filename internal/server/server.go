@@ -247,12 +247,14 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	// Auth (public).
 	public("POST", "/auth/register", s.handleRegister)
 	public("POST", "/auth/login", s.handleLogin)
+	public("POST", "/auth/guest", s.handleGuest)
 
 	// Identity & devices.
 	route("POST", "/auth/logout", s.handleLogout)
 	route("GET", "/me", s.handleMe)
 	route("GET", "/users/search", s.handleSearchUsers)
 	route("GET", "/users/{id}", s.handleGetUser)
+	route("GET", "/users/by-username/{username}/connect-info", s.handleUserConnectInfo)
 	route("GET", "/devices", s.handleListDevices)
 	route("POST", "/devices", s.handleCreateDevice)
 	route("DELETE", "/devices/{id}", s.handleRevokeDevice)
@@ -359,6 +361,7 @@ func (s *Server) handleReadyz(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) schedulerLoop() {
 	defer close(s.schedulerDone)
+	var ticks int
 	ticker := time.NewTicker(schedulerIntervalMS * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -367,6 +370,11 @@ func (s *Server) schedulerLoop() {
 			return
 		case <-ticker.C:
 			s.deliverDueScheduled()
+			ticks++
+			if ticks >= 3600 { // hourly guest purge
+				ticks = 0
+				s.purgeExpiredGuests()
+			}
 		}
 	}
 }

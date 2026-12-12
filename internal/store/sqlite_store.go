@@ -268,12 +268,17 @@ func prefixedMsgCols(prefix string) string {
 func scanUser(sc sqliteScanner) (*core.User, error) {
 	var u core.User
 	var created string
-	var disabled sql.NullString
-	if err := sc.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Role, &u.PasswordHash, &created, &disabled); err != nil {
+	var disabled, guestExpires sql.NullString
+	var guest, noPassword int
+	if err := sc.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Role, &u.PasswordHash, &created, &disabled,
+		&guest, &guestExpires, &noPassword, &u.ConnectSalt, &u.ConnectVerifier); err != nil {
 		return nil, err
 	}
 	u.CreatedAt = sqliteParseTime(created)
 	u.DisabledAt = sqliteParseTimePtr(disabled)
+	u.Guest = guest != 0
+	u.GuestExpiresAt = sqliteParseTimePtr(guestExpires)
+	u.NoPassword = noPassword != 0
 	return &u, nil
 }
 
@@ -295,9 +300,11 @@ func (s *SQLiteStore) CreateUser(ctx context.Context, u *core.User) error {
 		u.CreatedAt = sqliteNow()
 	}
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO users (id, username, display_name, role, password_hash, created_at, disabled_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		u.ID, u.Username, u.DisplayName, u.Role, u.PasswordHash, sqliteFmtTime(u.CreatedAt), sqliteFmtTimePtr(u.DisabledAt))
+		`INSERT INTO users (id, username, display_name, role, password_hash, created_at, disabled_at,
+			guest, guest_expires_at, no_password, connect_salt, connect_verifier)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		u.ID, u.Username, u.DisplayName, u.Role, u.PasswordHash, sqliteFmtTime(u.CreatedAt), sqliteFmtTimePtr(u.DisabledAt),
+		boolInt(u.Guest), sqliteFmtTimePtr(u.GuestExpiresAt), boolInt(u.NoPassword), u.ConnectSalt, u.ConnectVerifier)
 	return mapConstraintErr(err)
 }
 
@@ -372,6 +379,65 @@ func (s *SQLiteStore) SetUserRole(ctx context.Context, id core.UserID, role stri
 		return sqliteNotFound("user", id)
 	}
 	return nil
+}
+
+// ListExpiredGuests returns non-disabled guests expired before now, oldest
+// expiry first. guest_expires_at uses the fixed-width time encoding, so the
+// < comparison is chronological.
+func (s *SQLiteStore) ListExpiredGuests(ctx context.Context, now time.Time) ([]core.User, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+userCols+` FROM users
+		 WHERE guest = 1 AND guest_expires_at IS NOT NULL AND guest_expires_at < ? AND disabled_at IS NULL
+		 ORDER BY guest_expires_at ASC, id ASC`, sqliteFmtTime(now))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := []core.User{}
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *u)
+	}
+	return out, rows.Err()
+}
+
+// TombstoneUser disables the user (preserving an existing disabled_at),
+// revokes its tokens and non-revoked devices, deletes its presence row, and
+// removes all conversation memberships — in one transaction. Messages are
+// deliberately kept. A missing user is ErrNotFound; re-tombstoning an
+// existing (already disabled) user is a no-op success.
+func (s *SQLiteStore) TombstoneUser(ctx context.Context, userID core.UserID) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE id = ?`, userID).Scan(&count); err != nil {
+		return err
+	}
+	if count == 0 {
+		return sqliteNotFound("user", userID)
+	}
+	now := sqliteFmtTime(sqliteNow())
+	for _, stmt := range []struct {
+		query string
+		args  []any
+	}{
+		{`UPDATE users SET disabled_at = COALESCE(disabled_at, ?) WHERE id = ?`, []any{now, userID}},
+		{`DELETE FROM tokens WHERE user_id = ?`, []any{userID}},
+		{`UPDATE devices SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`, []any{now, userID}},
+		{`DELETE FROM presence WHERE user_id = ?`, []any{userID}},
+		{`DELETE FROM conversation_members WHERE user_id = ?`, []any{userID}},
+	} {
+		if _, err := tx.ExecContext(ctx, stmt.query, stmt.args...); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // ---------------------------------------------------------------------------

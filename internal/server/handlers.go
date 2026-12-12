@@ -12,6 +12,7 @@
 package server
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -52,6 +53,8 @@ type userSearchEntry struct {
 	Username    string        `json:"username"`
 	DisplayName string        `json:"display_name"`
 	Role        string        `json:"role"`
+	Guest       bool          `json:"guest,omitempty"`
+	NoPassword  bool          `json:"no_password,omitempty"`
 	Devices     []core.Device `json:"devices"`
 }
 
@@ -73,15 +76,27 @@ func (s *Server) handleSearchUsers(w http.ResponseWriter, r *http.Request) {
 		writeErrorResponse(w, err)
 		return
 	}
+	supplied := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("connect_verifier")))
 	out := make([]userSearchEntry, 0, len(users))
 	for i := range users {
 		u := &users[i]
+		if u.DisabledAt != nil {
+			continue
+		}
+		if u.ConnectVerifier != "" {
+			if supplied == "" || len(supplied) != len(u.ConnectVerifier) ||
+				subtle.ConstantTimeCompare([]byte(supplied), []byte(strings.ToLower(u.ConnectVerifier))) != 1 {
+				continue // connect-protected: hidden without the correct code proof
+			}
+		}
 		devices, _ := s.store.ListDevicesByUser(r.Context(), u.ID)
 		out = append(out, userSearchEntry{
 			ID:          u.ID,
 			Username:    u.Username,
 			DisplayName: u.DisplayName,
 			Role:        u.Role,
+			Guest:       u.Guest,
+			NoPassword:  u.NoPassword,
 			Devices:     nonRevokedDevices(devices),
 		})
 	}
@@ -432,7 +447,8 @@ func (s *Server) handleBanMember(w http.ResponseWriter, r *http.Request) {
 }
 
 type createDMRequest struct {
-	UserID core.UserID `json:"user_id"`
+	UserID       core.UserID `json:"user_id"`
+	CodeVerifier string      `json:"code_verifier,omitempty"`
 }
 
 func (s *Server) handleFindOrCreateDM(w http.ResponseWriter, r *http.Request) {
@@ -451,6 +467,18 @@ func (s *Server) handleFindOrCreateDM(w http.ResponseWriter, r *http.Request) {
 	if err != nil || peer == nil {
 		writeErrorResponse(w, fmt.Errorf("%w: user not found", core.ErrValidation))
 		return
+	}
+	if peer.ConnectVerifier != "" {
+		if ok, _ := s.authLimiter.allow("dmconnect:" + string(me) + ":" + string(other)); !ok {
+			writeErrorResponse(w, fmt.Errorf("%w: too many connect attempts", core.ErrRateLimited))
+			return
+		}
+		supplied := strings.ToLower(strings.TrimSpace(req.CodeVerifier))
+		if supplied == "" || len(supplied) != len(peer.ConnectVerifier) ||
+			subtle.ConstantTimeCompare([]byte(supplied), []byte(strings.ToLower(peer.ConnectVerifier))) != 1 {
+			writeErrorResponse(w, fmt.Errorf("%w: connect password required", core.ErrForbidden))
+			return
+		}
 	}
 	if found, ferr := s.store.FindDM(ctx, me, other); ferr == nil && found != nil {
 		writeJSONResponse(w, http.StatusOK, s.hydrateConversationMembers(ctx, found))

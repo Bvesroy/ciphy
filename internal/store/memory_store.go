@@ -79,6 +79,7 @@ func cloneTimePtr(t *time.Time) *time.Time {
 func cloneUser(u *core.User) core.User {
 	c := *u
 	c.DisabledAt = cloneTimePtr(u.DisabledAt)
+	c.GuestExpiresAt = cloneTimePtr(u.GuestExpiresAt)
 	return c
 }
 
@@ -327,6 +328,67 @@ func (s *MemoryStore) SetUserRole(_ context.Context, id core.UserID, role string
 	}
 	rec.Role = role
 	s.usersByID[id] = rec
+	return nil
+}
+
+// ListExpiredGuests returns non-disabled guests expired before now, oldest
+// expiry first (mirrors the SQLite query's ORDER BY guest_expires_at, id).
+func (s *MemoryStore) ListExpiredGuests(_ context.Context, now time.Time) ([]core.User, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]core.User, 0)
+	for _, u := range s.usersByID {
+		if u.Guest && u.GuestExpiresAt != nil && u.GuestExpiresAt.Before(now) && u.DisabledAt == nil {
+			rec := u
+			out = append(out, cloneUser(&rec))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].GuestExpiresAt.Equal(*out[j].GuestExpiresAt) {
+			return out[i].GuestExpiresAt.Before(*out[j].GuestExpiresAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
+}
+
+// TombstoneUser mirrors SQLiteStore.TombstoneUser: disable (preserving an
+// existing DisabledAt), revoke tokens/devices, delete presence, remove all
+// memberships; messages are kept. Missing user is ErrNotFound.
+func (s *MemoryStore) TombstoneUser(_ context.Context, userID core.UserID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.usersByID[userID]
+	if !ok {
+		return notFound("user", userID)
+	}
+	now := nowUTC()
+	if rec.DisabledAt == nil {
+		rec.DisabledAt = &now
+	}
+	s.usersByID[userID] = rec
+	for h, t := range s.tokens {
+		if t.userID == userID {
+			delete(s.tokens, h)
+		}
+	}
+	for id, d := range s.devices {
+		if d.UserID == userID && d.RevokedAt == nil {
+			d.RevokedAt = &now
+			s.devices[id] = d
+		}
+	}
+	delete(s.presence, userID)
+	for convID, conv := range s.conversations {
+		kept := make([]core.Member, 0, len(conv.Members))
+		for _, m := range conv.Members {
+			if m.UserID != userID {
+				kept = append(kept, m)
+			}
+		}
+		conv.Members = kept
+		s.conversations[convID] = conv
+	}
 	return nil
 }
 
