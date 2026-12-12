@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Bvesroy/ciphy/internal/androiddns"
 	"github.com/Bvesroy/ciphy/internal/core"
 )
 
@@ -72,7 +73,10 @@ func (t *HTTPSTransport) client() *http.Client {
 	if t.Client != nil {
 		return t.Client
 	}
-	return http.DefaultClient
+	return &http.Client{Transport: &http.Transport{
+		Proxy: http.ProxyFromEnvironment, DialContext: androiddns.DialContext,
+		ForceAttemptHTTP2: true,
+	}}
 }
 
 // Connect validates target.Address as an https base URL (http only when

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Bvesroy/ciphy/internal/androiddns"
 	"github.com/Bvesroy/ciphy/internal/core"
 	"github.com/gorilla/websocket"
 )
@@ -105,7 +106,9 @@ func (s *Syncer) dial(ctx context.Context) (*websocket.Conn, error) {
 	if err != nil {
 		return nil, redactToken(err, token)
 	}
-	conn, resp, err := websocket.DefaultDialer.DialContext(ctx, rawURL, nil)
+	dialer := *websocket.DefaultDialer
+	dialer.NetDialContext = androiddns.DialContext
+	conn, resp, err := dialer.DialContext(ctx, rawURL, nil)
 	if err != nil {
 		status := 0
 		if resp != nil {

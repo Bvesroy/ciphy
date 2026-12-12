@@ -18,7 +18,7 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build \
       -trimpath -ldflags="-s -w" \
-      -o /out/ciphy-server ./cmd/ciphy-server
+      -o /out/ciphy-server ./cmd/cipherserver
 
 FROM alpine:3.22
 
@@ -51,6 +51,6 @@ EXPOSE 8787
 # CIPHY_ADDR does not silently break the healthcheck. Doubles as the
 # readiness probe: GET /healthz -> {"status":"ok","version":...} (no auth).
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-  CMD-SHELL wget -q -O /dev/null "http://127.0.0.1:${CIPHY_ADDR##*:}/healthz" || exit 1
+  CMD wget -q -O /dev/null "http://127.0.0.1:${CIPHY_ADDR##*:}/healthz" || exit 1
 
 ENTRYPOINT ["/usr/local/bin/ciphy-server"]

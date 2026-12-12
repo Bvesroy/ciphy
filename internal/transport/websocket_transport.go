@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Bvesroy/ciphy/internal/androiddns"
 	"github.com/Bvesroy/ciphy/internal/core"
 	"github.com/gorilla/websocket"
 )
@@ -36,7 +37,7 @@ type WebSocketTransport struct {
 // handshake timeout.
 func NewWebSocketTransport() *WebSocketTransport {
 	return &WebSocketTransport{
-		Dialer: &websocket.Dialer{HandshakeTimeout: websocketHandshakeTimeout},
+		Dialer: &websocket.Dialer{HandshakeTimeout: websocketHandshakeTimeout, NetDialContext: androiddns.DialContext},
 	}
 }
 
@@ -76,7 +77,7 @@ func (t *WebSocketTransport) Connect(ctx context.Context, target Endpoint) (Conn
 		u.RawQuery = q.Encode()
 	}
 
-	dialer := websocket.Dialer{HandshakeTimeout: websocketHandshakeTimeout}
+	dialer := websocket.Dialer{HandshakeTimeout: websocketHandshakeTimeout, NetDialContext: androiddns.DialContext}
 	if t.Dialer != nil {
 		dialer = *t.Dialer // shallow copy: never mutate the caller's dialer
 		if dialer.HandshakeTimeout == 0 {

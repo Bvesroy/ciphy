@@ -31,6 +31,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Bvesroy/ciphy/internal/androiddns"
 	"github.com/Bvesroy/ciphy/internal/core"
 )
 
@@ -78,10 +79,11 @@ func New(cfg Config) *Client {
 	if cfg.ServerURL == "" && len(cfg.Servers) > 0 {
 		cfg.ServerURL = cfg.Servers[0]
 	}
+	tr := &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: androiddns.DialContext, ForceAttemptHTTP2: true}
 	return &Client{
 		cfg:        cfg,
-		httpClient: &http.Client{Timeout: defaultTimeout},
-		fileHTTP:   &http.Client{},
+		httpClient: &http.Client{Timeout: defaultTimeout, Transport: tr},
+		fileHTTP:   &http.Client{Transport: tr},
 	}
 }
 
