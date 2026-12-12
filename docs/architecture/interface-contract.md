@@ -136,3 +136,21 @@ No exactly-once network claim.
 - CLI: `pins`, `scheduled list|cancel`, `paste`, `search-local`, `backup create|restore`,
   `who`, `admin audit|reports|resolve|disable`, `webhook-test`, `voice`, `read-all`,
   `msg/send --forward --e2ee --expire-hours`, `export --context`, TUI auto-presence + typing frames.
+
+## Code rooms (password-code encrypted rooms, 2026-12-12)
+
+`kind="code_room"` conversations: joining AND decrypting require the shared
+room code. Client derives the room key with Argon2id(code, salt) (salt is
+public, stored on the conversation); messages are AES-256-GCM ciphertext
+under that key (`Message.Encrypted=true`, no per-device WrappedKeys). The
+server stores only: ciphertext, the public salt, and
+`hex(SHA256(saltBytes||code))` as a join verifier (never returned to clients,
+never the code itself). A leaked verifier permits offline brute-force of weak
+codes — passphrases of 12+ chars are required by CLI guidance; join attempts
+are rate-limited server-side. Possession of the code after leaving still
+decrypts captured ciphertext (documented limitation; rotate by recreating
+the room). Endpoints:
+
+- `POST /conversations {kind:"code_room", name, code_salt, code_verifier, member_user_ids?}`
+- `GET /conversations/{id}/code-info` (any authenticated user; returns `{conversation_id,name,code_protected,code_salt}` — lets a joiner fetch the salt without membership; conversation IDs are 128-bit unguessable)
+- `POST /conversations/{id}/join-code {code_verifier}` → 200 conversation (member added) / 401 invalid code (rate-limited) / 404 not a code room
