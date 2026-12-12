@@ -1,0 +1,153 @@
+#!/bin/sh
+# Ciphy pre-commit hook — FAST gate (<30s typical), no test suite.
+#
+# Checks (all run; failures are aggregated, then the commit is blocked):
+#   1. gofmt        — staged .go files (index content), fail listing offenders.
+#   2. secret scan  — gitleaks on the staged snapshot if installed; otherwise
+#                     a builtin grep pattern scan over added lines of the
+#                     staged diff, clearly labelled as the weaker fallback.
+#   3. shellcheck   — staged .sh files, if shellcheck is installed.
+#   4. go vet       — changed packages only (quick).
+#
+# Tool-absence policy:
+#   - Required tools (go, gofmt): if missing, FAIL LOUDLY. Never silently pass.
+#   - Optional tools (gitleaks, shellcheck): print a NOT VERIFIED warning and
+#     continue (pre-commit only; pre-push banners the same condition louder).
+#
+# Emergency bypass: CIPHY_SKIP_HOOKS=1 (see docs/git-workflow.md). It prints a
+# loud banner and appends a line to .git/ciphy-bypass.log. Emergency use only.
+set -eu
+
+hook_name="pre-commit"
+
+# --- Emergency bypass -------------------------------------------------------
+if [ "${CIPHY_SKIP_HOOKS:-}" = "1" ]; then
+    git_dir=$(git rev-parse --git-dir 2>/dev/null || echo ".git")
+    log_line="$(date -u +%Y-%m-%dT%H:%M:%SZ) hook=${hook_name} user=${USER:-unknown} branch=$(git symbolic-ref -q --short HEAD 2>/dev/null || echo detached) head=$(git rev-parse --short HEAD 2>/dev/null || echo none) CIPHY_SKIP_HOOKS=1 emergency-bypass"
+    {
+        echo "======================================================================"
+        echo "!!! CIPHY HOOK BYPASS IN EFFECT — ${hook_name} SKIPPED !!!"
+        echo "!!! CIPHY_SKIP_HOOKS=1 is an EMERGENCY-ONLY escape hatch.        !!!"
+        echo "!!! This bypass has been logged to: ${git_dir}/ciphy-bypass.log"
+        echo "!!! Log line: ${log_line}"
+        echo "!!! Run the skipped checks manually before pushing, and explain"
+        echo "!!! the bypass in your PR description."
+        echo "======================================================================"
+    } >&2
+    printf '%s\n' "$log_line" >> "${git_dir}/ciphy-bypass.log" 2>/dev/null \
+        || echo "WARNING: could not write ${git_dir}/ciphy-bypass.log" >&2
+    exit 0
+fi
+
+fail=0
+note_fail() {
+    echo "FAIL: $1" >&2
+    fail=1
+}
+
+echo "[ciphy ${hook_name}] running fast checks (gofmt, secrets, vet on changed packages)..."
+
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+
+# --- Required tools: go + gofmt (fail if absent, never silently pass)--------
+missing_required=""
+command -v go >/dev/null 2>&1 || missing_required="${missing_required} go"
+command -v gofmt >/dev/null 2>&1 || missing_required="${missing_required} gofmt"
+if [ -n "$missing_required" ]; then
+    note_fail "required tool(s) not found on PATH:${missing_required} — install Go (https://go.dev/dl/) and re-run. Refusing to silently skip gofmt/vet."
+    echo "[ciphy ${hook_name}] BLOCKED (missing required tools)" >&2
+    exit 1
+fi
+
+# --- 1. gofmt on staged .go files (checks index content) --------------------
+staged_go=$(git diff --cached --name-only --diff-filter=ACM -- '*.go')
+if [ -z "$staged_go" ]; then
+    echo "[ciphy ${hook_name}] gofmt: no staged .go files — skip"
+else
+    unformatted=""
+    printf '%s\n' "$staged_go" | while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        # Index-aware: format-check the staged blob, not the worktree file,
+        # so partially staged files are judged on what will be committed.
+        if [ -n "$(git show ":$f" 2>/dev/null | gofmt -l 2>/dev/null)" ]; then
+            printf '%s\n' "$f"
+        fi
+    done > "${TMPDIR:-/tmp}/ciphy-gofmt.$$" 2>/dev/null || true
+    # The loop above runs in a pipeline subshell; collect via temp file.
+    unformatted=$(cat "${TMPDIR:-/tmp}/ciphy-gofmt.$$" 2>/dev/null || true)
+    rm -f "${TMPDIR:-/tmp}/ciphy-gofmt.$$"
+    if [ -n "$unformatted" ]; then
+        note_fail "gofmt: the following staged files are not gofmt-clean:"
+        printf '%s\n' "$unformatted" | sed 's/^/    /' >&2
+        echo "    Fix with: gofmt -w <files>  (then re-stage)" >&2
+    else
+        echo "[ciphy ${hook_name}] gofmt: OK"
+    fi
+fi
+
+# --- 2. Secret scan on staged changes ---------------------------------------
+# Patterns for the builtin fallback. Deliberately specific (real credential
+# shapes + assignment-with-literal-value) to limit false positives.
+secret_pattern='BEGIN[ A-Z]*PRIVATE KEY|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(ant-)?[A-Za-z0-9_-]{20,}|xox[bpas]-[0-9A-Za-z-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}|(password|passwd|api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret)[[:space:]]*[:=][[:space:]]*["'"'"'][^"'"'"']{8,}["'"'"']'
+if command -v gitleaks >/dev/null 2>&1; then
+    echo "[ciphy ${hook_name}] secrets: gitleaks protect --staged"
+    if ! gitleaks protect --staged --verbose; then
+        note_fail "gitleaks found a likely secret in the staged snapshot (see above). Remove it, rotate the credential if it was real, and re-stage."
+    fi
+else
+    echo "WARNING [ciphy ${hook_name}]: NOT VERIFIED by gitleaks — gitleaks is not installed; falling back to builtin grep secret scan (label: builtin-grep) over added lines of the staged diff. This fallback is weaker than gitleaks." >&2
+    added_lines=$(git diff --cached --diff-filter=ACM -U0 --no-color | grep '^+' | grep -v '^+++' || true)
+    if [ -n "$added_lines" ]; then
+        if printf '%s\n' "$added_lines" | grep -nEi "$secret_pattern" >/dev/null 2>&1; then
+            note_fail "builtin-grep secret scan matched likely credential material in added staged lines:"
+            printf '%s\n' "$added_lines" | grep -nEi "$secret_pattern" | sed 's/^/    match: /' >&2
+            echo "    If this is a placeholder/fixture, install gitleaks for a precise verdict (https://github.com/gitleaks/gitleaks#installation)." >&2
+        else
+            echo "[ciphy ${hook_name}] secrets: builtin-grep scan clean (gitleaks NOT VERIFIED — see warning above)"
+        fi
+    else
+        echo "[ciphy ${hook_name}] secrets: no added lines in staged diff — builtin-grep scan trivially clean (gitleaks NOT VERIFIED)"
+    fi
+fi
+
+# --- 3. shellcheck on staged .sh files (optional tool) ----------------------
+staged_sh=$(git diff --cached --name-only --diff-filter=ACM -- '*.sh')
+if [ -z "$staged_sh" ]; then
+    echo "[ciphy ${hook_name}] shellcheck: no staged .sh files — skip"
+elif command -v shellcheck >/dev/null 2>&1; then
+    echo "[ciphy ${hook_name}] shellcheck: checking staged .sh files"
+    printf '%s\n' "$staged_sh" | while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        shellcheck "$f" || exit 1
+    done || note_fail "shellcheck reported problems in staged .sh files (see above)."
+else
+    echo "WARNING [ciphy ${hook_name}]: NOT VERIFIED by shellcheck — shellcheck is not installed, so staged .sh files were not linted. Continuing (pre-commit policy for optional tools)." >&2
+fi
+
+# --- 4. go vet on changed packages only (quick; no test suite) --------------
+if [ -z "$staged_go" ]; then
+    echo "[ciphy ${hook_name}] go vet: no staged .go files — skip"
+else
+    changed_pkgs=$(printf '%s\n' "$staged_go" | while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        dirname "$f"
+    done | sort -u)
+    echo "[ciphy ${hook_name}] go vet: changed packages:"
+    printf '%s\n' "$changed_pkgs" | sed 's/^/    /'
+    printf '%s\n' "$changed_pkgs" | while IFS= read -r d; do
+        [ -n "$d" ] || continue
+        if [ "$d" = "." ]; then
+            go vet . || exit 1
+        else
+            go vet "./$d" || exit 1
+        fi
+    done || note_fail "go vet failed on a changed package (see output above)."
+fi
+
+if [ "$fail" -ne 0 ]; then
+    echo "[ciphy ${hook_name}] BLOCKED — fix the failures above and re-commit. (Emergency-only bypass: CIPHY_SKIP_HOOKS=1 — logged; see docs/git-workflow.md)" >&2
+    exit 1
+fi
+echo "[ciphy ${hook_name}] OK"
+exit 0

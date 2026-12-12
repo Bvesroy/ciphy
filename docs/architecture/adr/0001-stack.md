@@ -1,0 +1,2 @@
+# ADR-0001: Go stack alongside preserved Android app
+Status: accepted 2026-12-12. Existing Kotlin/Compose/Firebase app is preserved untouched (Part 1.2). New ecosystem is Go: Cobra, Bubble Tea/Lip Gloss, gorilla/websocket, modernc.org/sqlite (pure-Go, cross-compiles to Windows/Termux without cgo), x/crypto Argon2id. QUIC deferred: no stdlib QUIC; capability-gated experimental, honest unsupported (ADR-0004). Rejected: rewriting Android app in Go (destroys working features), cgo mattn/go-sqlite3 (breaks Windows/Termux cross-compile).

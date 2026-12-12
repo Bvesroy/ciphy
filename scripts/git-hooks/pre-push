@@ -1,0 +1,241 @@
+#!/bin/sh
+# Ciphy pre-push hook — STRICTER gate than pre-commit (still fast: no
+# whole-repo test suite beyond ./internal/...).
+#
+# Checks (all run; failures are aggregated, then the push is blocked):
+#   1. go vet ./...
+#   2. go test ./internal/...            (quick subset, per contract)
+#   3. architecture grep checks mirroring the quality package rules
+#      (see docs/architecture/*-architecture.md and docs/git-workflow.md):
+#        T1/C3  internal/transport must not import messaging/client/server/
+#               store/tui/cli  ("transport must not import server/cli" is the
+#               minimum form of this rule)
+#        C1     internal/core imports standard library only (no internal/…)
+#        S2     internal/store must not import server/transport/client/tui/cli
+#        C2     internal/messaging, internal/client, internal/cryptoeng must
+#               not import tui/cli
+#   4. cross-build for the CURRENT GOOS/GOARCH only (compile check, binaries
+#      written to a temp dir and discarded)
+#   5. optional tools: gitleaks over the pushed range (if installed) and
+#      lint the hook/setup scripts with ShellCheck (if installed)
+#
+# Tool-absence policy:
+#   - Required tools (go): if missing, FAIL LOUDLY. Never silently pass.
+#   - Optional tools (gitleaks, shellcheck): print a loud NOT VERIFIED banner
+#     and CONTINUE even on pre-push (stricter presentation than pre-commit,
+#     same non-blocking outcome — a missing optional linter must not make a
+#     repo unpushable, but it must never be silent either).
+#
+# Emergency bypass: CIPHY_SKIP_HOOKS=1 (see docs/git-workflow.md). It prints a
+# loud banner and appends a line to .git/ciphy-bypass.log. Emergency use only.
+set -eu
+
+hook_name="pre-push"
+
+# --- Emergency bypass -------------------------------------------------------
+if [ "${CIPHY_SKIP_HOOKS:-}" = "1" ]; then
+    git_dir=$(git rev-parse --git-dir 2>/dev/null || echo ".git")
+    log_line="$(date -u +%Y-%m-%dT%H:%M:%SZ) hook=${hook_name} user=${USER:-unknown} branch=$(git symbolic-ref -q --short HEAD 2>/dev/null || echo detached) head=$(git rev-parse --short HEAD 2>/dev/null || echo none) CIPHY_SKIP_HOOKS=1 emergency-bypass"
+    {
+        echo "======================================================================"
+        echo "!!! CIPHY HOOK BYPASS IN EFFECT — ${hook_name} SKIPPED !!!"
+        echo "!!! CIPHY_SKIP_HOOKS=1 is an EMERGENCY-ONLY escape hatch.        !!!"
+        echo "!!! ALL pre-push gates (vet, tests, architecture, build) were   !!!"
+        echo "!!! SKIPPED for this push. This bypass has been logged to:      !!!"
+        echo "!!!   ${git_dir}/ciphy-bypass.log"
+        echo "!!! Log line: ${log_line}"
+        echo "!!! Run the full gates manually ASAP:"
+        echo "!!!   go vet ./... && go test ./internal/..."
+        echo "!!! and explain the bypass in your PR description."
+        echo "======================================================================"
+    } >&2
+    printf '%s\n' "$log_line" >> "${git_dir}/ciphy-bypass.log" 2>/dev/null \
+        || echo "WARNING: could not write ${git_dir}/ciphy-bypass.log" >&2
+    exit 0
+fi
+
+fail=0
+note_fail() {
+    echo "FAIL: $1" >&2
+    fail=1
+}
+not_verified() {
+    # Loud banner for an absent optional tool. Non-blocking by design.
+    {
+        echo "######################################################################"
+        echo "### NOT VERIFIED — OPTIONAL TOOL MISSING: $1"
+        echo "### $2"
+        echo "### Continuing anyway (pre-push policy: banner, do not block),"
+        echo "### but this push was NOT independently verified for that check."
+        echo "######################################################################"
+    } >&2
+}
+
+echo "[ciphy ${hook_name}] running stricter gates: go vet ./..., go test ./internal/..., architecture greps, current-GOOS cross-build..."
+
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+
+# --- Pushed range from stdin (local_ref local_sha remote_ref remote_sha) ----
+zero_sha="0000000000000000000000000000000000000000"
+pushed_local_sha=""
+pushed_remote_sha=""
+while IFS=' ' read -r _local_ref local_sha _remote_ref remote_sha || [ -n "${_local_ref:-}" ]; do
+    [ -n "${local_sha:-}" ] || continue
+    [ "$local_sha" = "$zero_sha" ] && continue
+    pushed_local_sha="$local_sha"
+    pushed_remote_sha="${remote_sha:-}"
+    break
+done
+
+# --- Required tool: go (fail if absent, never silently pass) -----------------
+if ! command -v go >/dev/null 2>&1; then
+    note_fail "required tool 'go' not found on PATH — install Go (https://go.dev/dl/). Refusing to silently skip go vet/build/test."
+    echo "[ciphy ${hook_name}] BLOCKED (missing required tools)" >&2
+    exit 1
+fi
+
+# --- 1. go vet ./... ----------------------------------------------------------
+echo "[ciphy ${hook_name}] go vet ./..."
+if ! go vet ./...; then
+    note_fail "go vet ./... failed (see output above)."
+fi
+
+# --- 2. go test ./internal/... (quick subset) --------------------------------
+echo "[ciphy ${hook_name}] go test ./internal/..."
+if ! go test ./internal/...; then
+    note_fail "go test ./internal/... failed (see output above)."
+fi
+
+# --- 3. Architecture grep checks (mirror of quality-package rules) -----------
+# Canonical rules live in the quality package / docs/architecture/*.md; these
+# greps are the fast pre-push mirror. If the two ever disagree, the quality
+# package wins — update this hook in the same change.
+module_name=$(go list -m 2>/dev/null || true)
+if [ -z "$module_name" ]; then
+    module_name="github.com/Bvesroy/ciphy"
+    echo "WARNING [ciphy ${hook_name}]: could not run 'go list -m'; falling back to module path ${module_name} for architecture greps." >&2
+fi
+
+# check_forbidden <dir> <label> <forbidden-pkg>...
+check_forbidden() {
+    _dir="$1"; _label="$2"; shift 2
+    if [ ! -d "$_dir" ]; then
+        echo "[ciphy ${hook_name}] architecture: $_label — skip (directory ${_dir} does not exist yet)"
+        return 0
+    fi
+    for _pkg in "$@"; do
+        _pat="\"${module_name}/internal/${_pkg}[\"/]"
+        _hits=$(find "$_dir" -name '*.go' -exec grep -nE "$_pat" {} + 2>/dev/null || true)
+        if [ -n "$_hits" ]; then
+            note_fail "architecture violation (${_label}): ${_dir} must not import internal/${_pkg}:"
+            printf '%s\n' "$_hits" | sed 's/^/    /' >&2
+        fi
+    done
+    echo "[ciphy ${hook_name}] architecture: ${_label} — OK"
+}
+
+# T1/C3: transport is domain-free (minimum contract: must not import server/cli).
+check_forbidden internal/transport "T1/C3 transport isolation" messaging client server store tui cli
+# C1: core is stdlib-only — no internal imports at all.
+if [ -d internal/core ]; then
+    _pat="\"${module_name}/internal/"
+    _hits=$(find internal/core -name '*.go' -exec grep -nE "$_pat" {} + 2>/dev/null || true)
+    if [ -n "$_hits" ]; then
+        note_fail "architecture violation (C1 core stdlib-only): internal/core must not import any internal/ package:"
+        printf '%s\n' "$_hits" | sed 's/^/    /' >&2
+    else
+        echo "[ciphy ${hook_name}] architecture: C1 core stdlib-only — OK"
+    fi
+else
+    echo "[ciphy ${hook_name}] architecture: C1 core stdlib-only — skip (internal/core does not exist yet)"
+fi
+# S2: store depends on core + stdlib only.
+check_forbidden internal/store "S2 store isolation" server transport client tui cli
+# C2: domain/business packages never import presentation (tui/cli).
+check_forbidden internal/messaging "C2 messaging no-presentation" tui cli
+check_forbidden internal/client "C2 client no-presentation" tui cli
+check_forbidden internal/cryptoeng "C2 cryptoeng no-presentation" tui cli
+
+# --- 4. Cross-build, current GOOS/GOARCH only ---------------------------------
+cur_goos=$(go env GOOS)
+cur_goarch=$(go env GOARCH)
+build_tmp=$(mktemp -d "${TMPDIR:-/tmp}/ciphy-prepush-build.XXXXXX")
+trap 'rm -rf "$build_tmp"' EXIT INT TERM
+echo "[ciphy ${hook_name}] cross-build (current GOOS only): GOOS=${cur_goos} GOARCH=${cur_goarch}"
+if [ -d cmd ]; then
+    built_any=0
+    for _main_dir in cmd/*/; do
+        [ -d "$_main_dir" ] || continue
+        _name=$(basename "$_main_dir")
+        echo "[ciphy ${hook_name}]   GOOS=${cur_goos} go build -o ${build_tmp}/${_name} ./${_main_dir%/}"
+        if ! GOOS="$cur_goos" GOARCH="$cur_goarch" go build -o "${build_tmp}/${_name}" "./${_main_dir%/}"; then
+            note_fail "cross-build failed for ./${_main_dir%/} under GOOS=${cur_goos} GOARCH=${cur_goarch}."
+        fi
+        built_any=1
+    done
+    if [ "$built_any" -eq 0 ]; then
+        echo "[ciphy ${hook_name}] cross-build: cmd/ exists but has no main packages yet — falling back to 'go build ./...'"
+        if ! GOOS="$cur_goos" GOARCH="$cur_goarch" go build ./...; then
+            note_fail "cross-build (go build ./...) failed under GOOS=${cur_goos} GOARCH=${cur_goarch}."
+        fi
+    fi
+else
+    echo "[ciphy ${hook_name}] cross-build: no cmd/ yet — 'go build ./...' as compile check"
+    if ! GOOS="$cur_goos" GOARCH="$cur_goarch" go build ./...; then
+        note_fail "cross-build (go build ./...) failed under GOOS=${cur_goos} GOARCH=${cur_goarch}."
+    fi
+fi
+rm -rf "$build_tmp"
+# EXIT trap intentionally left installed: re-running rm -rf on the removed
+# temp dir at exit is a harmless no-op, and this stays portable across
+# POSIX sh implementations (dash/busybox/bash).
+
+# --- 5a. Optional: gitleaks over the pushed range -----------------------------
+if command -v gitleaks >/dev/null 2>&1; then
+    if [ -n "$pushed_local_sha" ]; then
+        if [ -z "$pushed_remote_sha" ] || [ "$pushed_remote_sha" = "$zero_sha" ]; then
+            _log_opts="-1 ${pushed_local_sha}"
+            _range_label="tip commit only (new branch: ${pushed_local_sha})"
+        else
+            _log_opts="${pushed_remote_sha}..${pushed_local_sha}"
+            _range_label="${pushed_remote_sha}..${pushed_local_sha}"
+        fi
+        echo "[ciphy ${hook_name}] secrets: gitleaks detect --log-opts=\"${_log_opts}\" (${_range_label})"
+        if ! gitleaks detect --log-opts="$_log_opts" --verbose; then
+            note_fail "gitleaks found a likely secret in the pushed range ${_range_label} (see above). Rotate the credential and rewrite history before pushing."
+        fi
+    else
+        not_verified "gitleaks present but no pushed range on stdin" \
+            "pre-push was invoked manually or git supplied no refs; run 'gitleaks detect' yourself before relying on this push."
+    fi
+else
+    not_verified "gitleaks is not installed" \
+        "Pushed commits were NOT scanned for secrets by gitleaks. Install gitleaks (https://github.com/gitleaks/gitleaks#installation); CI also runs a secret-scan workflow (.github/workflows/security.yml)."
+fi
+
+# --- 5b. Optional: shellcheck over hook/setup scripts -------------------------
+hook_scripts=""
+for _s in scripts/git-hooks/pre-commit scripts/git-hooks/pre-push scripts/git/setup-hooks.sh; do
+    [ -f "$_s" ] && hook_scripts="${hook_scripts} ${_s}"
+done
+if command -v shellcheck >/dev/null 2>&1; then
+    if [ -n "$hook_scripts" ]; then
+        echo "[ciphy ${hook_name}] shellcheck:${hook_scripts}"
+        # Word-splitting of hook_scripts is intentional: fixed, space-free paths.
+        # shellcheck disable=SC2086
+        if ! shellcheck $hook_scripts; then
+            note_fail "shellcheck reported problems in hook/setup scripts (see above)."
+        fi
+    fi
+else
+    not_verified "shellcheck is not installed" \
+        "Hook/setup scripts were NOT linted. Install shellcheck (https://www.shellcheck.net) or run 'bash -n'/'sh -n' syntax checks manually."
+fi
+
+if [ "$fail" -ne 0 ]; then
+    echo "[ciphy ${hook_name}] BLOCKED — fix the failures above before pushing. (Emergency-only bypass: CIPHY_SKIP_HOOKS=1 — logged; see docs/git-workflow.md)" >&2
+    exit 1
+fi
+echo "[ciphy ${hook_name}] OK — all applicable gates passed (check any NOT VERIFIED banners above)."
+exit 0

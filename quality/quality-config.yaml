@@ -1,0 +1,43 @@
+# Ciphy quality configuration — human/release registry (Spec Part 10).
+#
+# IMPORTANT (v1 honesty): internal/quality has NO YAML library dependency.
+# Its embedded defaults mirror THIS file, and a tiny line parser reads only
+# three documented keys when this file is present:
+#   mode, overall_percent, full_percent
+# Everything else below (90% targets, security severities, release
+# requirements) is the documented release contract for release tooling and
+# future enforcement — it is NOT enforced by the v1 quality gates. See
+# quality/README.md ("YAML files: what v1 actually enforces").
+version: 1
+
+# strict = the release posture this registry describes. Recorded by the v1
+# parser; CLI flags (--quick/--full/--security/--platforms) decide the run.
+mode: strict
+
+coverage:
+  # Enforced in v1 (via the tiny parser above / embedded defaults):
+  overall_percent: 35   # non-full runs: below 35 = WARN (ADR-0006 interim ratchet toward spec target 80)
+  full_percent: 35      # --full runs: below 35 = FAIL (ADR-0006 interim ratchet toward spec target 80)
+  # Documented targets, NOT enforced in v1 (no diff-base / per-package
+  # computation exists yet — adding one must not silently reuse these keys):
+  new_code_percent: 90
+  per_package_percent: 90
+
+security:
+  # Release contract: a release pipeline must block on critical/high
+  # findings from govulncheck/gosec/gitleaks. In v1 the gates themselves
+  # FAIL the run whenever an installed tool exits non-zero; this list is
+  # documentation for severity-aware release tooling, not parsed logic.
+  block_on:
+    - critical
+    - high
+  # WARN-only in v1 when gitleaks is absent (builtin regex fallback).
+  warn_on_builtin_secret_matches: true
+
+release:
+  # Release checklist owned by the release pipeline (NOT verified by the
+  # v1 quality command; the sbom gate only proves an SBOM can be generated).
+  require_sbom: true
+  require_checksum: true
+  require_signature: true
+  require_cross_platform: true

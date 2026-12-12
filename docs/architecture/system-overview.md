@@ -1,0 +1,2 @@
+# Ciphy System Overview
+Three components: Ciphy CLI (cmd/ciphy + internal/cli,tui,client), Ciphy Server (cmd/ciphy-server + internal/server,store), Transport Engine (internal/transport). See interface-contract.md for binding contracts, server/client/transport/protocol/database/federation docs (expanded by swarm agents). Existing Android CipherRelay app preserved at app/ (Kotlin/Firebase); Go server is an additional self-hostable backend, not a replacement.

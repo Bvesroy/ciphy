@@ -1,0 +1,23 @@
+# Example Compose override — production-behind-a-reverse-proxy shape.
+#
+# Copy to docker-compose.override.yml (auto-loaded next to
+# docker-compose.yml) and adjust:
+#   cp infra/docker-compose.override.example.yml docker-compose.override.yml
+#   docker compose up -d
+#
+# This binds the server to localhost only, so the only way in from the
+# network is through your TLS-terminating reverse proxy (Caddy/nginx),
+# which forwards to 127.0.0.1:8787. Ciphy itself serves plain HTTP —
+# TLS terminates at the proxy; that is transport security, not E2EE.
+# See infra/self-host.md for Caddy/nginx snippets.
+
+services:
+  server:
+    ports:
+      - "127.0.0.1:8787:8787"
+
+    # Uncomment if you keep the filled-in env file somewhere other than
+    # the default infra/ciphy-server.env (which docker-compose.yml
+    # already loads as an optional override):
+    # env_file:
+    #   - infra/ciphy-server.env

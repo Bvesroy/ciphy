@@ -1,0 +1,68 @@
+# Ciphy server — `docker compose up -d --build`
+#
+# Before first production start:
+#   cp infra/ciphy-server.env.example infra/ciphy-server.env
+#   # edit infra/ciphy-server.env: real CIPHY_FEDERATION_SECRET, admin users
+# then point env_file at the real file (see infra/self-host.md).
+# infra/ciphy-server.env.example is loaded first (safe defaults), and
+# infra/ciphy-server.env — if present — overrides it with real values.
+#
+# SECURITY: Ciphy serves plain HTTP. Do NOT expose port 8787 directly to
+# the internet; put it behind a TLS-terminating reverse proxy bound to
+# localhost (see infra/docker-compose.override.example.yml and
+# infra/self-host.md). TLS at the proxy is transport security, not E2EE.
+
+services:
+  server:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.server
+    image: ciphy-server:latest
+    container_name: ciphy-server
+    restart: unless-stopped
+
+    env_file:
+      - infra/ciphy-server.env.example
+      - path: infra/ciphy-server.env
+        required: false
+
+    # Guarantees the DB path matches the mounted volume even if the
+    # env files are edited later.
+    environment:
+      CIPHY_DATA_DIR: /data
+
+    ports:
+      - "8787:8787"
+
+    volumes:
+      - ciphy-data:/data
+
+    # Hardening: the server only needs to write /data (volume, above)
+    # and /tmp (scratch space for uploads/temp files).
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+    healthcheck:
+      # Mirrors the Dockerfile HEALTHCHECK; port follows CIPHY_ADDR.
+      # $$ escapes Compose interpolation so the container shell expands it.
+      test:
+        - CMD-SHELL
+        - wget -q -O /dev/null "http://127.0.0.1:$${CIPHY_ADDR##*:}/healthz" || exit 1
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  ciphy-data:

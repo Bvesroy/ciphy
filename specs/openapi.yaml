@@ -1,0 +1,2928 @@
+openapi: 3.1.0
+info:
+  title: Ciphy API
+  version: 1.0.0
+  description: |
+    Ciphy HTTP and WebSocket API, generated from the binding interface contract
+    in docs/architecture/interface-contract.md (2026-12-12) and the domain types
+    in internal/core/core.go. Domain schemas mirror the json tags in core.go
+    exactly - fields without omitempty are required, omitempty fields are
+    optional, and password_hash (User, json '-') and secret (Webhook, json '-')
+    are never serialized.
+
+    Most routes live under the base path /api/v1. The server URL below is the
+    origin root ('/') so the root-level routes (/.well-known/ciphy,
+    /federation/v1/*, /healthz, /readyz, /ws) are represented at their true
+    paths. All API routes require Authorization Bearer <token> except
+    register, login and the health endpoints, which override security with an
+    empty list. The inbound hook route is authenticated by its per-user token
+    in the path, and the federation message route by an HMAC signature header.
+
+    Errors always use the envelope {"error": "<message>"} (ErrorResponse) with
+    the HTTP status mapped from core.HTTPStatus - 400 validation, 401
+    unauthorized, 403 forbidden or blocked, 404 not found, 409 conflict,
+    410 expired or exhausted, 429 rate limited, 501 unsupported, 500 internal.
+
+    Authorization markings in operation descriptions use these phrases -
+    'Requires membership' means the caller must be a non-banned member of the
+    conversation in the path, 'Requires admin' means User.role admin or the
+    server owner, and 'Sender only' means the caller must be the message
+    sender. TLS is transport security only and is not end-to-end encryption;
+    for E2EE conversations the server stores only ciphertext in Message.body
+    and per-device wrapped keys in Message.wrapped_keys.
+servers:
+  - url: /
+    description: Origin root. API routes are under /api/v1; health, federation, well-known and /ws are at the root.
+tags:
+  - name: Auth
+    description: Registration, login, logout and the caller's own profile.
+  - name: Users
+    description: Public user lookup and search.
+  - name: Devices
+    description: Per-user device registration and revocation. Each device has its own X25519 and Ed25519 keypair.
+  - name: Conversations
+    description: 'Conversations, membership, bans, DMs and invites. Membership-required operations say so in their description.'
+  - name: Messages
+    description: Message creation (idempotent), history, search, edit, delete, pin, reactions and read cursors.
+  - name: Saved
+    description: Per-user saved messages and bookmarks.
+  - name: BlocksReports
+    description: Blocking users and filing moderation reports.
+  - name: Files
+    description: Chunked file upload, download and bounded text preview.
+  - name: Presence
+    description: User presence status (online, away, dnd, offline).
+  - name: Webhooks
+    description: Outbound webhooks owned by the caller.
+  - name: Hooks
+    description: Inbound per-user hook tokens that post messages into conversations.
+  - name: Admin
+    description: Server administration. Every operation here requires the admin role.
+  - name: Federation
+    description: Server discovery and HMAC-signed inter-server messages.
+  - name: Health
+    description: Liveness and readiness probes, no authentication.
+  - name: WebSocket
+    description: Real-time event stream and client-to-server typing, presence and ping frames.
+security:
+  - bearerAuth: []
+paths:
+  /api/v1/auth/register:
+    post:
+      tags: [Auth]
+      operationId: register
+      summary: Register a new account and first device
+      description: No authentication. Creates the user and registers the device public keys, then returns a bearer token for the new session.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '201':
+          description: Account created; token, user and device returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/auth/login:
+    post:
+      tags: [Auth]
+      operationId: login
+      summary: Log in and register (or refresh) a device
+      description: No authentication. Verifies the password (Argon2id hash server-side) and registers the supplied device public keys for this session, returning a bearer token.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Logged in; token, user and device returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/auth/logout:
+    post:
+      tags: [Auth]
+      operationId: logout
+      summary: Log out the current session
+      description: Requires bearerAuth. Revokes the bearer token used for this request.
+      responses:
+        '204':
+          description: Logged out.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/me:
+    get:
+      tags: [Auth]
+      operationId: getMe
+      summary: Get the authenticated user's profile
+      description: Requires bearerAuth. Returns the caller as a User plus hook_token, the raw per-user inbound hook token (the server stores only its hash), when one has been issued.
+      responses:
+        '200':
+          description: The authenticated user.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/users/search:
+    get:
+      tags: [Users]
+      operationId: searchUsers
+      summary: Search users by username query
+      description: Requires bearerAuth. Returns matching public users (PublicUser projection, no device keys, no password data).
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: Search string matched against username (and display name).
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: Matching public users.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PublicUser'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/users/{id}:
+    get:
+      tags: [Users]
+      operationId: getUserById
+      summary: Get a public user profile with device public keys
+      description: Requires bearerAuth. Returns the public projection of the user together with that user's device public keys so clients can wrap E2EE message keys per device.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: User ID (core.UserID).
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: Public user with devices.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfile'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/devices:
+    get:
+      tags: [Devices]
+      operationId: listDevices
+      summary: List the caller's devices
+      description: Requires bearerAuth. Returns only devices owned by the authenticated user.
+      responses:
+        '200':
+          description: The caller's devices, including revoked ones marked with revoked_at.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Device'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [Devices]
+      operationId: registerDevice
+      summary: Register an additional device
+      description: Requires bearerAuth. Registers another device for the authenticated user with its own X25519 and Ed25519 public keys. Private keys never leave the client vault.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterDeviceRequest'
+      responses:
+        '201':
+          description: Device registered.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Device'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/devices/{id}:
+    delete:
+      tags: [Devices]
+      operationId: revokeDevice
+      summary: Revoke a device
+      description: Requires bearerAuth. Revokes one of the caller's own devices (soft revocation, revoked_at is set). Device owner only - revoking another user's device returns 404 or 403.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Device ID (core.DeviceID).
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '204':
+          description: Device revoked.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/conversations:
+    post:
+      tags: [Conversations]
+      operationId: createConversation
+      summary: Create a conversation
+      description: Requires bearerAuth. The caller becomes owner and the first member. kind is one of dm, group, community, channel, room_public or room_private; member_user_ids lists the other initial members (user IDs). Set e2ee true for end-to-end encrypted conversations where the server stores only ciphertext.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateConversationRequest'
+      responses:
+        '201':
+          description: Conversation created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Conversation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    get:
+      tags: [Conversations]
+      operationId: listConversations
+      summary: List the caller's conversations
+      description: Requires bearerAuth. Requires membership implicitly - only conversations where the caller is a member are returned.
+      responses:
+        '200':
+          description: Conversations the caller belongs to.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Conversation'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/conversations/dm:
+    post:
+      tags: [Conversations]
+      operationId: createDM
+      summary: Find or create a direct-message conversation
+      description: Requires bearerAuth. Find-or-create semantics - returns the existing DM with user_id if one exists, otherwise creates a new dm conversation between the caller and user_id and returns it. This literal segment is matched before /conversations/{id}.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDMRequest'
+      responses:
+        '200':
+          description: The DM conversation (existing or newly created).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Conversation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/conversations/{id}:
+    get:
+      tags: [Conversations]
+      operationId: getConversation
+      summary: Get one conversation
+      description: Requires bearerAuth. Requires membership - the caller must be a non-banned member of the conversation, otherwise 403.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Conversation ID (core.ConversationID).
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: The conversation, including its member list.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Conversation'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [Conversations]
+      operationId: updateConversation
+      summary: Rename a conversation
+      description: Requires bearerAuth. Requires membership with a privileged role (owner, admin or moderator) - plain members and non-members cannot rename.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Conversation ID (core.ConversationID).
+          schema:
+            type: string
+            minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchConversationRequest'
+      responses:
+        '200':
+          description: The updated conversation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Conversation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/conversations/{id}/members:
+    post:
+      tags: [Conversations]
+      operationId: addConversationMember
+      summary: Add a member to a conversation
+      description: Requires bearerAuth. Requires membership with a privileged role (owner, admin or moderator) in this conversation.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Conversation ID (core.ConversationID).
+          schema:
+            type: string
+            minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddMemberRequest'
+      responses:
+        '201':
+          description: Membership created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Member'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/conversations/{id}/members/{uid}:
+    delete:
+      tags: [Conversations]
+      operationId: removeConversationMember
+      summary: Remove a member from a conversation
+      description: Requires bearerAuth. Requires membership with a privileged role (owner, admin or moderator) in this conversation. The conversation owner cannot be removed.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Conversation ID (core.ConversationID).
+          schema:
+            type: string
+            minLength: 1
+        - name: uid
+          in: path
+          required: true
+          description: User ID of the member to remove.
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '204':
+          description: Member removed.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/conversations/{id}/ban:
+    post:
+      tags: [Conversations]
+      operationId: banConversationMember
+      summary: Ban or unban a conversation member
+      description: Requires bearerAuth. Requires membership with a privileged role (moderator or above) in this conversation. banned true bans the user (they stop counting as a member), false lifts the ban.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Conversation ID (core.ConversationID).
+          schema:
+            type: string
+            minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BanMemberRequest'
+      responses:
+        '200':
+          description: The updated membership row.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Member'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/conversations/{id}/read:
+    post:
+      tags: [Messages]
+      operationId: markConversationRead
+      summary: Mark a conversation read up to a sequence number
+      description: Requires bearerAuth. Requires membership in this conversation. Advances the caller's read cursor to the given per-conversation seq.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Conversation ID (core.ConversationID).
+          schema:
+            type: string
+            minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MarkReadRequest'
+      responses:
+        '204':
+          description: Read cursor advanced.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/conversations/{id}/invites:
+    post:
+      tags: [Conversations]
+      operationId: createConversationInvite
+      summary: Create a conversation invite
+      description: Requires bearerAuth. Requires membership with a privileged role (owner, admin or moderator) in this conversation. max_uses 0 means unlimited uses. The invite code is returned once in the response.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Conversation ID (core.ConversationID).
+          schema:
+            type: string
+            minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateInviteRequest'
+      responses:
+        '201':
+          description: Invite created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Invite'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/invites/{code}/join:
+    post:
+      tags: [Conversations]
+      operationId: joinConversationByInvite
+      summary: Join a conversation via an invite code
+      description: Requires bearerAuth. Redeems the invite code in the path and adds the caller as a member. Returns 410 when the invite is expired or its uses are exhausted.
+      parameters:
+        - name: code
+          in: path
+          required: true
+          description: Invite code (core.InviteCode).
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: The conversation joined.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Conversation'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '410':
+          $ref: '#/components/responses/Gone'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/conversations/{id}/messages:
+    post:
+      tags: [Messages]
+      operationId: createMessage
+      summary: Send a message (idempotent)
+      description: Requires bearerAuth. Requires membership - the caller must be a non-banned member of this conversation. Idempotent on (sender, client_msg_id) within the conversation, so retries of the same client_msg_id return the existing message (200 on replay, 201 on first insert) and never duplicate. For E2EE conversations body is base64 ciphertext (nonce prepended) and wrapped_keys maps each recipient device ID to its wrapped per-message key. Ordering is by the server-assigned per-conversation seq.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Conversation ID (core.ConversationID).
+          schema:
+            type: string
+            minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateMessageRequest'
+      responses:
+        '201':
+          description: Message created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+        '200':
+          description: Idempotent replay - the message with this (sender, client_msg_id) already exists and is returned unchanged.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    get:
+      tags: [Messages]
+      operationId: listMessages
+      summary: List message history (newest page first)
+      description: Requires bearerAuth. Requires membership in this conversation. Pages backwards using before_seq (return messages with seq below before_seq) and limit. Offline recipients sync missed messages through this endpoint and WebSocket replay.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Conversation ID (core.ConversationID).
+          schema:
+            type: string
+            minLength: 1
+        - name: before_seq
+          in: query
+          required: false
+          description: Exclusive upper bound on seq for paging backwards. Omit for the most recent page.
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of messages to return.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+      responses:
+        '200':
+          description: Message history page.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Message'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/conversations/{id}/messages/search:
+    get:
+      tags: [Messages]
+      operationId: searchMessages
+      summary: Search messages in a conversation
+      description: Requires bearerAuth. Requires membership in this conversation. Server-side search matches stored bodies, so for E2EE conversations (ciphertext only on the server) search happens locally on clients and this endpoint cannot match plaintext.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Conversation ID (core.ConversationID).
+          schema:
+            type: string
+            minLength: 1
+        - name: q
+          in: query
+          required: true
+          description: Search string.
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: Matching messages.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Message'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/messages/{id}:
+    patch:
+      tags: [Messages]
+      operationId: editMessage
+      summary: Edit a message
+      description: Requires bearerAuth. Sender only - only the original sender may edit, and only in a conversation where they remain a member. Sets edited_at and returns the updated message.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Message ID (core.MessageID).
+          schema:
+            type: string
+            minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EditMessageRequest'
+      responses:
+        '200':
+          description: The edited message.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [Messages]
+      operationId: deleteMessage
+      summary: Soft-delete a message
+      description: Requires bearerAuth. Sender or moderator-or-above in the message's conversation. Soft delete sets deleted_at and returns the tombstoned message.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Message ID (core.MessageID).
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: The soft-deleted message with deleted_at set.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/messages/{id}/pin:
+    post:
+      tags: [Messages]
+      operationId: pinMessage
+      summary: Pin or unpin a message
+      description: Requires bearerAuth. Requires membership in the message's conversation (privileged role - moderator or above - to pin in groups with moderation). Sets the pinned flag and returns the updated message.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Message ID (core.MessageID).
+          schema:
+            type: string
+            minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PinMessageRequest'
+      responses:
+        '200':
+          description: The updated message.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/messages/{id}/reactions:
+    post:
+      tags: [Messages]
+      operationId: addReaction
+      summary: Add an emoji reaction to a message
+      description: Requires bearerAuth. Requires membership in the message's conversation. Adds the caller's emoji to the message reactions map (emoji to reacting user IDs) and returns the updated message.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Message ID (core.MessageID).
+          schema:
+            type: string
+            minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReactionRequest'
+      responses:
+        '200':
+          description: The message with updated reactions.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [Messages]
+      operationId: removeReaction
+      summary: Remove the caller's emoji reaction from a message
+      description: Requires bearerAuth. Requires membership in the message's conversation. Removes the caller's reaction for the emoji given in the query and returns the updated message.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Message ID (core.MessageID).
+          schema:
+            type: string
+            minLength: 1
+        - name: emoji
+          in: query
+          required: true
+          description: The emoji reaction to remove.
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: The message with updated reactions.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/messages/{id}/save:
+    post:
+      tags: [Saved]
+      operationId: saveMessage
+      summary: Save a message to the caller's saved list
+      description: Requires bearerAuth. The message must be visible to the caller (membership in its conversation). Saving is per-user and idempotent.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Message ID (core.MessageID).
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '204':
+          description: Message saved.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [Saved]
+      operationId: unsaveMessage
+      summary: Remove a message from the caller's saved list
+      description: Requires bearerAuth. Removes the message from the caller's own saved list only; other users' saved lists are unaffected.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Message ID (core.MessageID).
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '204':
+          description: Message removed from saved list.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/saved:
+    get:
+      tags: [Saved]
+      operationId: listSavedMessages
+      summary: List the caller's saved messages
+      description: Requires bearerAuth. Returns only messages the caller saved.
+      responses:
+        '200':
+          description: Saved messages.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Message'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/messages/{id}/bookmark:
+    post:
+      tags: [Saved]
+      operationId: bookmarkMessage
+      summary: Bookmark a message
+      description: Requires bearerAuth. The message must be visible to the caller (membership in its conversation). Bookmarking is per-user and idempotent.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Message ID (core.MessageID).
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '204':
+          description: Message bookmarked.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/bookmarks:
+    get:
+      tags: [Saved]
+      operationId: listBookmarks
+      summary: List the caller's bookmarked messages
+      description: Requires bearerAuth. Returns only messages the caller bookmarked.
+      responses:
+        '200':
+          description: Bookmarked messages.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Message'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/blocks:
+    post:
+      tags: [BlocksReports]
+      operationId: blockUser
+      summary: Block a user
+      description: Requires bearerAuth. Blocks user_id for the caller; blocked users' messages are not delivered to the caller (ErrBlocked maps to 403).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BlockRequest'
+      responses:
+        '201':
+          description: User blocked.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Block'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    get:
+      tags: [BlocksReports]
+      operationId: listBlocks
+      summary: List users the caller has blocked
+      description: Requires bearerAuth. Returns the caller's own block list only.
+      responses:
+        '200':
+          description: Blocked users.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Block'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/blocks/{user_id}:
+    delete:
+      tags: [BlocksReports]
+      operationId: unblockUser
+      summary: Unblock a user
+      description: Requires bearerAuth. Removes user_id from the caller's block list.
+      parameters:
+        - name: user_id
+          in: path
+          required: true
+          description: User ID of the blocked user to unblock.
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '204':
+          description: User unblocked.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/reports:
+    post:
+      tags: [BlocksReports]
+      operationId: createReport
+      summary: File a moderation report
+      description: Requires bearerAuth. target_type is user, message or conversation per core.Report. New reports start with status open and are triaged by admins.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateReportRequest'
+      responses:
+        '201':
+          description: Report filed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Report'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/files/init:
+    post:
+      tags: [Files]
+      operationId: initFileUpload
+      summary: Initiate a chunked file upload
+      description: Requires bearerAuth. If conversation_id is present the caller must be a member of that conversation (Requires membership for conversation-bound files). size is the stored byte count (encrypted stream length when encrypted is true) and sha256 is the hex SHA-256 of the stored byte stream. Returns the FileMeta plus chunk_size and the chunks already received so interrupted uploads can resume.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FileInitRequest'
+      responses:
+        '201':
+          description: Upload initiated or resumed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileInitResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/files/{id}/chunks/{n}:
+    put:
+      tags: [Files]
+      operationId: uploadFileChunk
+      summary: Upload one raw file chunk
+      description: Requires bearerAuth. File owner or conversation member required - the caller must own the file or be a member of its conversation. The body is the raw chunk bytes with Content-Length at most chunk_size; n is the zero-based chunk index.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: File ID (core.FileID).
+          schema:
+            type: string
+            minLength: 1
+        - name: n
+          in: path
+          required: true
+          description: Zero-based chunk index.
+          schema:
+            type: integer
+            minimum: 0
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '200':
+          description: Chunk stored; updated file metadata with received_chunks.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileMeta'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    get:
+      tags: [Files]
+      operationId: downloadFileChunk
+      summary: Download one raw file chunk
+      description: Requires bearerAuth. File owner or conversation member required - the caller must own the file or be a member of its conversation.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: File ID (core.FileID).
+          schema:
+            type: string
+            minLength: 1
+        - name: n
+          in: path
+          required: true
+          description: Zero-based chunk index.
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        '200':
+          description: Raw chunk bytes.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/files/{id}/complete:
+    post:
+      tags: [Files]
+      operationId: completeFileUpload
+      summary: Complete a chunked file upload
+      description: Requires bearerAuth. File owner or conversation member required. The server verifies that all chunks are present and that the SHA-256 of the stored stream matches, then marks the file complete. Mismatches return 400.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: File ID (core.FileID).
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: Upload verified and completed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileMeta'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/files:
+    get:
+      tags: [Files]
+      operationId: listFiles
+      summary: List files visible to the caller
+      description: Requires bearerAuth. Returns files owned by the caller and files belonging to conversations where the caller is a member. Optionally filter by conversation_id.
+      parameters:
+        - name: conversation_id
+          in: query
+          required: false
+          description: Restrict results to one conversation (caller must be a member).
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: Visible files.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/FileMeta'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/files/{id}/download:
+    get:
+      tags: [Files]
+      operationId: downloadFile
+      summary: Download a complete file (streamed)
+      description: Requires bearerAuth. Permission is file owner or conversation member - the caller must own the file or be a member of the file's conversation, otherwise 403. The file is streamed; the download counter on FileMeta is incremented.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: File ID (core.FileID).
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: File bytes streamed as the body.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/files/{id}:
+    delete:
+      tags: [Files]
+      operationId: deleteFile
+      summary: Delete a file
+      description: Requires bearerAuth. File owner only - only the user who uploaded the file may delete it.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: File ID (core.FileID).
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '204':
+          description: File deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/files/{id}/preview:
+    get:
+      tags: [Files]
+      operationId: previewFile
+      summary: Preview a text file (bounded)
+      description: Requires bearerAuth. File owner or conversation member required. Returns text content only, bounded to 64 KiB; non-text or oversized-start files return 400 or 501.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: File ID (core.FileID).
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: Text preview, at most 64 KiB.
+          content:
+            text/plain:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '501':
+          $ref: '#/components/responses/NotSupported'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/presence:
+    put:
+      tags: [Presence]
+      operationId: updatePresence
+      summary: Update the caller's presence status
+      description: Requires bearerAuth. Sets the authenticated user's own presence to online, away, dnd or offline and stamps last_seen. Presence can also be pushed over the WebSocket with a presence frame.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdatePresenceRequest'
+      responses:
+        '200':
+          description: Updated presence.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Presence'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/presence/{user_id}:
+    get:
+      tags: [Presence]
+      operationId: getPresence
+      summary: Get a user's presence
+      description: Requires bearerAuth. Returns the last-known presence (status and last_seen) for user_id.
+      parameters:
+        - name: user_id
+          in: path
+          required: true
+          description: User ID whose presence is requested.
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: Presence for the user.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Presence'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/webhooks:
+    post:
+      tags: [Webhooks]
+      operationId: createWebhook
+      summary: Create an outbound webhook
+      description: Requires bearerAuth. The webhook is owned by the caller. events names server events such as message.created and file.uploaded. secret is an optional HMAC key; it is write-only and is never returned by any endpoint (core.Webhook Secret has json '-').
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateWebhookRequest'
+      responses:
+        '201':
+          description: Webhook created (secret not echoed).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Webhook'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    get:
+      tags: [Webhooks]
+      operationId: listWebhooks
+      summary: List the caller's webhooks
+      description: Requires bearerAuth. Returns only webhooks owned by the caller, without their secrets.
+      responses:
+        '200':
+          description: Caller's webhooks.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Webhook'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/webhooks/{id}:
+    delete:
+      tags: [Webhooks]
+      operationId: deleteWebhook
+      summary: Delete a webhook
+      description: Requires bearerAuth. Webhook owner only - the caller must own the webhook.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Webhook ID.
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '204':
+          description: Webhook deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/hooks/token:
+    post:
+      tags: [Hooks]
+      operationId: createHookToken
+      summary: Issue (or rotate) the caller's inbound hook token
+      description: Requires bearerAuth. Returns the raw per-user hook token exactly once - the server stores only its hash. The same token is exposed as hook_token on GET /me. The literal segment 'token' is reserved for this route and is never a valid inbound hook token. No request body.
+      responses:
+        '201':
+          description: Raw hook token issued (shown once).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HookTokenResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/hooks/{token}:
+    post:
+      tags: [Hooks]
+      operationId: receiveHook
+      summary: Inbound hook - post a message via a per-user hook token
+      description: No bearerAuth - authenticated solely by the per-user hook token in the path (the raw token previously issued via POST /hooks/token or GET /me). The JSON body becomes a system message authored by the token's user in conversation_id (that user must be a member of the conversation), or the user's default destination when conversation_id is omitted. source identifies the originating system.
+      security: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          description: Raw per-user hook token. The literal value 'token' routes to POST /hooks/token instead and is rejected here.
+          schema:
+            type: string
+            minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HookRequest'
+      responses:
+        '201':
+          description: System message created from the hook payload.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/admin/audit:
+    get:
+      tags: [Admin]
+      operationId: listAdminAuditEvents
+      summary: List the audit log (admin)
+      description: Requires admin - the caller must have User.role admin or be the server owner, otherwise 403. Returns the append-only audit events, newest first, capped by limit.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of events to return.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+      responses:
+        '200':
+          description: Audit events.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AuditEvent'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/admin/reports:
+    get:
+      tags: [Admin]
+      operationId: listAdminReports
+      summary: List moderation reports (admin)
+      description: Requires admin - the caller must have User.role admin or be the server owner, otherwise 403.
+      responses:
+        '200':
+          description: All reports for triage.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Report'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/admin/reports/{id}/resolve:
+    post:
+      tags: [Admin]
+      operationId: resolveAdminReport
+      summary: Resolve or dismiss a report (admin)
+      description: Requires admin - the caller must have User.role admin or be the server owner, otherwise 403. status is one of open, resolved or dismissed.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Report ID.
+          schema:
+            type: string
+            minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResolveReportRequest'
+      responses:
+        '200':
+          description: The updated report.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Report'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/admin/users/{id}/disable:
+    post:
+      tags: [Admin]
+      operationId: disableAdminUser
+      summary: Disable or re-enable a user (admin)
+      description: Requires admin - the caller must have User.role admin or be the server owner, otherwise 403. disabled true sets disabled_at (the user can no longer authenticate); false clears it.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: User ID (core.UserID) to disable or re-enable.
+          schema:
+            type: string
+            minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DisableUserRequest'
+      responses:
+        '200':
+          description: The updated user.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /.well-known/ciphy:
+    get:
+      tags: [Federation]
+      operationId: getWellKnown
+      summary: Server discovery document
+      description: No authentication. Returns the server name, version and federation capability flag for /.well-known/ciphy discovery.
+      security: []
+      responses:
+        '200':
+          description: Discovery document.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WellKnownResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /federation/v1/messages:
+    post:
+      tags: [Federation]
+      operationId: receiveFederationMessage
+      summary: Receive an HMAC-signed federated message
+      description: No bearerAuth. Authenticated by the X-Ciphy-Signature header carrying hex(HMAC-SHA256(federation_secret, raw_body)) where the secret is the target server's CIPHY_FEDERATION_SECRET. The signature is computed over the exact raw request body bytes. The message is stored into the conversation named by to_conversation_id only if sender_id is a member of it, otherwise 403. Requires membership of sender_id in to_conversation_id.
+      security:
+        - federationHmac: []
+      parameters:
+        - name: X-Ciphy-Signature
+          in: header
+          required: true
+          description: Hex-encoded HMAC-SHA256 of the raw request body keyed with the target server federation secret.
+          schema:
+            type: string
+            pattern: '^[0-9a-fA-F]{64}$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FederationMessageRequest'
+      responses:
+        '201':
+          description: Federated message stored.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /federation/v1/health:
+    get:
+      tags: [Federation]
+      operationId: federationHealth
+      summary: Federation health probe
+      description: No authentication. Lightweight health of the federation surface.
+      security: []
+      responses:
+        '200':
+          description: Federation endpoint healthy.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /healthz:
+    get:
+      tags: [Health]
+      operationId: healthz
+      summary: Liveness probe
+      description: No authentication. Returns status ok with the server version while the process is alive.
+      security: []
+      responses:
+        '200':
+          description: Process is alive.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /readyz:
+    get:
+      tags: [Health]
+      operationId: readyz
+      summary: Readiness probe
+      description: No authentication. Returns status ok with the server version once dependencies (store, transports) are ready to serve traffic; 503 while not ready.
+      security: []
+      responses:
+        '200':
+          description: Ready to serve traffic.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /ws:
+    get:
+      tags: [WebSocket]
+      operationId: websocketUpgrade
+      summary: WebSocket upgrade - real-time events
+      description: Requires bearerAuth (Authorization header) or the token query parameter (?token=) as an alternative for browser clients. Upgrades the connection to a WebSocket stream. Server-to-client frames are core.Event objects (message.created, message.updated, typing, presence, pong and similar type values). Client-to-server frames are JSON objects - typing indicated by {"type":"typing","conversation_id":"..."} (Requires membership in that conversation to broadcast typing), presence indicated by {"type":"presence","data":{"status":"online"}} with status online, away, dnd or offline, and keepalive indicated by {"type":"ping"}. Typing is available only over this WebSocket route.
+      parameters:
+        - name: token
+          in: query
+          required: false
+          description: Bearer token as a query alternative to the Authorization header. Send at most one of the two.
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '101':
+          description: Switching Protocols - connection upgraded to WebSocket. Frames thereafter are JSON text frames using the Event schema server-to-client and the client frames described above client-to-server.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: token
+      description: 32-byte random bearer token issued by register and login. The server stores only its SHA-256 hash. Send as Authorization Bearer <token> on every /api/v1 route except register, login, health and the token-authenticated inbound hook route.
+    federationHmac:
+      type: apiKey
+      in: header
+      name: X-Ciphy-Signature
+      description: Hex-encoded HMAC-SHA256 of the raw request body, keyed with the target server federation secret (env CIPHY_FEDERATION_SECRET). Used only by POST /federation/v1/messages.
+  responses:
+    BadRequest:
+      description: Validation failed (core.ErrValidation maps to HTTP 400). Body is the {"error"} envelope.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: Missing, invalid or revoked credentials (core.ErrUnauthorized maps to HTTP 401). Body is the {"error"} envelope.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: Authenticated but not permitted - not a member, insufficient role, sender-only violations, blocked, or a bad federation signature (core.ErrForbidden and core.ErrBlocked map to HTTP 403). Body is the {"error"} envelope.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: Resource not found (core.ErrNotFound maps to HTTP 404). Body is the {"error"} envelope.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Conflict:
+      description: Conflict with current state, for example a duplicate username or chunk (core.ErrConflict maps to HTTP 409). Body is the {"error"} envelope.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Gone:
+      description: Expired or exhausted, for example an invite past its expiry or use limit (core.ErrExpired maps to HTTP 410). Body is the {"error"} envelope.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    TooManyRequests:
+      description: Rate limited (core.ErrRateLimited maps to HTTP 429). Body is the {"error"} envelope.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotSupported:
+      description: Unsupported operation or media type (core.ErrUnsupported maps to HTTP 501). Body is the {"error"} envelope.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ServiceUnavailable:
+      description: Not ready or temporarily unavailable (HTTP 503). Body is the {"error"} envelope.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    InternalError:
+      description: Internal server error (the default mapping in core.HTTPStatus, HTTP 500). Body is the {"error"} envelope.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+  schemas:
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [error]
+      description: Universal error envelope returned by every endpoint on failure.
+      properties:
+        error:
+          type: string
+          description: Human-readable error message.
+          example: not found
+    UserRole:
+      type: string
+      enum: [user, admin]
+      description: core.User role values - user or admin.
+    MemberRole:
+      type: string
+      enum: [owner, admin, moderator, member]
+      description: core conversation member roles ordered by privilege via RoleRank (owner 4, admin 3, moderator 2, member 1).
+    ConversationKind:
+      type: string
+      enum: [dm, group, community, channel, room_public, room_private]
+      description: core conversation kind constants.
+    MessageKind:
+      type: string
+      enum: [text, file, system]
+      description: core.Message kind values.
+    PresenceStatus:
+      type: string
+      enum: [online, away, dnd, offline]
+      description: core.Presence status values.
+    ReportTargetType:
+      type: string
+      enum: [user, message, conversation]
+      description: core.Report target_type values.
+    ReportStatus:
+      type: string
+      enum: [open, resolved, dismissed]
+      description: core.Report status values.
+    User:
+      type: object
+      additionalProperties: false
+      required: [id, username, display_name, role, created_at]
+      description: core.User exactly as serialized. PasswordHash has json '-' in core.go and is never present.
+      properties:
+        id:
+          type: string
+          minLength: 1
+          description: User ID (core.UserID), opaque 128-bit hex-encoded string from core.NewID.
+        username:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: Normalized lowercase unique username.
+        display_name:
+          type: string
+          description: Display name shown to other users.
+        role:
+          $ref: '#/components/schemas/UserRole'
+        created_at:
+          type: string
+          format: date-time
+        disabled_at:
+          type: string
+          format: date-time
+          description: Set when the account is disabled; omitted (omitempty) while enabled.
+    PublicUser:
+      type: object
+      additionalProperties: false
+      required: [id, username, display_name, role]
+      description: core.PublicUser - the client-facing projection of User. Device keys and password data are excluded.
+      properties:
+        id:
+          type: string
+          minLength: 1
+          description: User ID (core.UserID).
+        username:
+          type: string
+          minLength: 1
+          maxLength: 64
+        display_name:
+          type: string
+        role:
+          $ref: '#/components/schemas/UserRole'
+    MeResponse:
+      type: object
+      additionalProperties: false
+      required: [id, username, display_name, role, created_at]
+      description: GET /me payload - all core.User fields plus hook_token (interface contract webhooks section). hook_token is the raw per-user inbound hook token, shown to its owner only; the server stores only its hash.
+      properties:
+        id:
+          type: string
+          minLength: 1
+        username:
+          type: string
+          minLength: 1
+          maxLength: 64
+        display_name:
+          type: string
+        role:
+          $ref: '#/components/schemas/UserRole'
+        created_at:
+          type: string
+          format: date-time
+        disabled_at:
+          type: string
+          format: date-time
+        hook_token:
+          type: [string, 'null']
+          description: Raw per-user inbound hook token when one has been issued, otherwise null or omitted.
+    UserProfile:
+      type: object
+      additionalProperties: false
+      required: [id, username, display_name, role]
+      description: GET /users/{id} payload - the PublicUser fields plus the user's devices with public keys for E2EE key wrapping.
+      properties:
+        id:
+          type: string
+          minLength: 1
+        username:
+          type: string
+          minLength: 1
+          maxLength: 64
+        display_name:
+          type: string
+        role:
+          $ref: '#/components/schemas/UserRole'
+        devices:
+          type: array
+          items:
+            $ref: '#/components/schemas/Device'
+          description: Registered devices of this user, including public keys. Revoked devices carry revoked_at.
+    Device:
+      type: object
+      additionalProperties: false
+      required: [id, user_id, name, created_at]
+      description: core.Device exactly as serialized. Public keys are base64 raw 32-byte X25519 and Ed25519 keys; private keys never leave the client.
+      properties:
+        id:
+          type: string
+          minLength: 1
+          description: Device ID (core.DeviceID).
+        user_id:
+          type: string
+          minLength: 1
+          description: Owning user ID (core.UserID).
+        name:
+          type: string
+          description: Device name supplied at registration (device_name in register, login and device-create requests).
+        x25519_public_key:
+          type: string
+          description: Base64 raw 32-byte X25519 public key; omitted (omitempty) when unset.
+        ed25519_public_key:
+          type: string
+          description: Base64 raw 32-byte Ed25519 public key; omitted (omitempty) when unset.
+        created_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+          description: Set on revocation; omitted (omitempty) while the device is active.
+    Member:
+      type: object
+      additionalProperties: false
+      required: [user_id, role, joined_at]
+      description: core.Member exactly as serialized.
+      properties:
+        user_id:
+          type: string
+          minLength: 1
+        role:
+          $ref: '#/components/schemas/MemberRole'
+        joined_at:
+          type: string
+          format: date-time
+        banned:
+          type: boolean
+          description: Omitted (omitempty) when false. A banned member does not count as a member (core.IsMember).
+        muted:
+          type: boolean
+          description: Omitted (omitempty) when false.
+    Conversation:
+      type: object
+      additionalProperties: false
+      required: [id, kind, name, owner_id, created_at, updated_at]
+      description: core.Conversation exactly as serialized. When e2ee is true the server stores only ciphertext in Message.body.
+      properties:
+        id:
+          type: string
+          minLength: 1
+          description: Conversation ID (core.ConversationID).
+        kind:
+          $ref: '#/components/schemas/ConversationKind'
+        name:
+          type: string
+        owner_id:
+          type: string
+          minLength: 1
+          description: Owner user ID (core.UserID).
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/Member'
+          description: Omitted (omitempty) when not populated, for example in list responses.
+        public:
+          type: boolean
+          description: Omitted (omitempty) when false.
+        e2ee:
+          type: boolean
+          description: Omitted (omitempty) when false. True means end-to-end encrypted payloads with per-device wrapped keys.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    Message:
+      type: object
+      additionalProperties: false
+      required: [id, conversation_id, sender_id, client_msg_id, seq, kind, body, created_at]
+      description: core.Message exactly as serialized. seq is the server-assigned per-conversation monotonic sequence used for ordering and history paging. (sender_id, client_msg_id) is the idempotency key within a conversation.
+      properties:
+        id:
+          type: string
+          minLength: 1
+          description: Message ID (core.MessageID).
+        conversation_id:
+          type: string
+          minLength: 1
+          description: Conversation ID (core.ConversationID).
+        sender_id:
+          type: string
+          minLength: 1
+          description: Sender user ID (core.UserID).
+        client_msg_id:
+          type: string
+          description: Client-generated idempotency key.
+        seq:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Server-assigned per-conversation sequence number.
+        kind:
+          $ref: '#/components/schemas/MessageKind'
+        body:
+          type: string
+          description: Plaintext body, or base64 ciphertext (random nonce prepended) when encrypted is true.
+        encrypted:
+          type: boolean
+          description: Omitted (omitempty) when false.
+        wrapped_keys:
+          type: object
+          additionalProperties:
+            type: string
+          description: Map of deviceID to base64 wrapped per-message AES key for E2EE (HKDF-SHA256 over the X25519 shared secret, info ciphy-wrap-v1, AES-256-GCM wrap). Omitted (omitempty) for plaintext messages.
+        reply_to:
+          type: string
+          minLength: 1
+          description: Message ID this message replies to; omitted (omitempty) when none.
+        forwarded_from:
+          type: string
+          minLength: 1
+          description: Original message ID when forwarded; omitted (omitempty) when none.
+        file_ids:
+          type: array
+          items:
+            type: string
+            minLength: 1
+          description: Attached file IDs (core.FileID); omitted (omitempty) when none.
+        mentions:
+          type: array
+          items:
+            type: string
+          description: Mentioned usernames, extracted by the server; omitted (omitempty) when none.
+        reactions:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              type: string
+              minLength: 1
+          description: Map of emoji to reacting user IDs; omitted (omitempty) when there are no reactions.
+        pinned:
+          type: boolean
+          description: Omitted (omitempty) when false.
+        scheduled_for:
+          type: string
+          format: date-time
+          description: Omitted (omitempty) when not scheduled.
+        edited_at:
+          type: string
+          format: date-time
+          description: Omitted (omitempty) until the message is edited.
+        deleted_at:
+          type: string
+          format: date-time
+          description: Omitted (omitempty) until the message is soft-deleted.
+        created_at:
+          type: string
+          format: date-time
+    FileMeta:
+      type: object
+      additionalProperties: false
+      required: [id, owner_id, name, size, sha256, chunk_size, chunks, created_at, updated_at]
+      description: core.FileMeta exactly as serialized. sha256 covers the stored (possibly encrypted) byte stream so integrity is verifiable end-to-end.
+      properties:
+        id:
+          type: string
+          minLength: 1
+          description: File ID (core.FileID).
+        owner_id:
+          type: string
+          minLength: 1
+          description: Uploading user ID (core.UserID).
+        conversation_id:
+          type: string
+          minLength: 1
+          description: Conversation the file belongs to; omitted (omitempty) for unattached files.
+        name:
+          type: string
+        size:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Stored byte count.
+        original_size:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Pre-encryption byte count; omitted (omitempty) when equal to size or unset.
+        sha256:
+          type: string
+          pattern: '^[0-9a-fA-F]{64}$'
+          description: Hex SHA-256 of the stored byte stream.
+        mime:
+          type: string
+          description: Omitted (omitempty) when unset.
+        chunk_size:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Chunk size in bytes for chunked transfer.
+        chunks:
+          type: integer
+          minimum: 0
+          description: Total chunk count implied by size and chunk_size.
+        received_chunks:
+          type: array
+          items:
+            type: integer
+            minimum: 0
+          description: Chunk indexes currently present (resume support); omitted (omitempty) when none.
+        encrypted:
+          type: boolean
+          description: Omitted (omitempty) when false.
+        complete:
+          type: boolean
+          description: Omitted (omitempty) until sha256 and chunk count verification succeeds.
+        downloads:
+          type: integer
+          minimum: 0
+          description: Omitted (omitempty) when zero.
+        expires_at:
+          type: string
+          format: date-time
+          description: Omitted (omitempty) when the upload never expires.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    Invite:
+      type: object
+      additionalProperties: false
+      required: [code, conversation_id, created_by, max_uses, uses, created_at]
+      description: core.Invite exactly as serialized. max_uses 0 means unlimited.
+      properties:
+        code:
+          type: string
+          minLength: 1
+          description: Invite code (core.InviteCode).
+        conversation_id:
+          type: string
+          minLength: 1
+        created_by:
+          type: string
+          minLength: 1
+          description: Creating user ID (core.UserID).
+        max_uses:
+          type: integer
+          minimum: 0
+          description: Maximum redemptions; 0 means unlimited.
+        uses:
+          type: integer
+          minimum: 0
+          description: Redemptions so far.
+        expires_at:
+          type: string
+          format: date-time
+          description: Omitted (omitempty) when the invite never expires.
+        created_at:
+          type: string
+          format: date-time
+    AuditEvent:
+      type: object
+      additionalProperties: false
+      required: [id, action, created_at]
+      description: core.AuditEvent exactly as serialized.
+      properties:
+        id:
+          type: string
+          minLength: 1
+        actor_id:
+          type: string
+          minLength: 1
+          description: Acting user ID; omitted (omitempty) for system events.
+        action:
+          type: string
+          description: Audit action name, for example user.disabled or report.resolved.
+        target:
+          type: string
+          description: Target identifier of the action; omitted (omitempty) when not applicable.
+        details:
+          type: string
+          description: Omitted (omitempty) when empty.
+        created_at:
+          type: string
+          format: date-time
+    Report:
+      type: object
+      additionalProperties: false
+      required: [id, reporter_id, target_type, target_id, reason, status, created_at]
+      description: core.Report exactly as serialized.
+      properties:
+        id:
+          type: string
+          minLength: 1
+        reporter_id:
+          type: string
+          minLength: 1
+        target_type:
+          $ref: '#/components/schemas/ReportTargetType'
+        target_id:
+          type: string
+          minLength: 1
+        reason:
+          type: string
+          minLength: 1
+        status:
+          $ref: '#/components/schemas/ReportStatus'
+        created_at:
+          type: string
+          format: date-time
+    Presence:
+      type: object
+      additionalProperties: false
+      required: [user_id, status, last_seen]
+      description: core.Presence exactly as serialized (last-known presence).
+      properties:
+        user_id:
+          type: string
+          minLength: 1
+        status:
+          $ref: '#/components/schemas/PresenceStatus'
+        last_seen:
+          type: string
+          format: date-time
+    Webhook:
+      type: object
+      additionalProperties: false
+      required: [id, owner_id, url, events, active, created_at]
+      description: core.Webhook exactly as serialized. The HMAC secret has json '-' in core.go and is never returned after creation.
+      properties:
+        id:
+          type: string
+          minLength: 1
+        owner_id:
+          type: string
+          minLength: 1
+        url:
+          type: string
+          format: uri
+          minLength: 1
+        events:
+          type: array
+          items:
+            type: string
+          minLength: 1
+          description: Subscribed event names such as message.created and file.uploaded.
+        active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+    Event:
+      type: object
+      additionalProperties: false
+      required: [type, timestamp]
+      description: core.Event - the WebSocket and federation envelope. type values include message.created, message.updated, typing, presence, ping and pong, plus client-to-server typing, presence and ping frames on /ws.
+      properties:
+        type:
+          type: string
+          minLength: 1
+          description: Event type name.
+        conversation_id:
+          type: string
+          minLength: 1
+          description: Conversation the event belongs to; omitted (omitempty) when not scoped.
+        message:
+          $ref: '#/components/schemas/Message'
+          description: Message payload for message events; omitted (omitempty) otherwise.
+        user_id:
+          type: string
+          minLength: 1
+          description: Subject user for presence and typing events; omitted (omitempty) when not applicable.
+        data:
+          type: object
+          additionalProperties: true
+          description: Free-form event data. Client presence frames carry data.status; omitted (omitempty) when unused.
+        timestamp:
+          type: string
+          format: date-time
+    RegisterRequest:
+      type: object
+      additionalProperties: false
+      required: [username, display_name, password, device_name, x25519_public_key, ed25519_public_key]
+      description: POST /auth/register body per the interface contract.
+      properties:
+        username:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: Normalized to lowercase by the server; must be unique.
+        display_name:
+          type: string
+          minLength: 1
+        password:
+          type: string
+          minLength: 1
+          description: Sent only over TLS; stored server-side solely as an Argon2id hash.
+        device_name:
+          type: string
+          minLength: 1
+          description: Name for the first registered device.
+        x25519_public_key:
+          type: string
+          minLength: 1
+          description: Base64 raw 32-byte X25519 public key of the device.
+        ed25519_public_key:
+          type: string
+          minLength: 1
+          description: Base64 raw 32-byte Ed25519 public key of the device.
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [username, password, device_name, x25519_public_key, ed25519_public_key]
+      description: POST /auth/login body per the interface contract.
+      properties:
+        username:
+          type: string
+          minLength: 1
+        password:
+          type: string
+          minLength: 1
+        device_name:
+          type: string
+          minLength: 1
+          description: Name of the logging-in device.
+        x25519_public_key:
+          type: string
+          minLength: 1
+          description: Base64 raw 32-byte X25519 public key of the device.
+        ed25519_public_key:
+          type: string
+          minLength: 1
+          description: Base64 raw 32-byte Ed25519 public key of the device.
+    AuthResponse:
+      type: object
+      additionalProperties: false
+      required: [token, user, device]
+      description: Register and login success payload per the interface contract.
+      properties:
+        token:
+          type: string
+          minLength: 1
+          description: Bearer token for subsequent requests. The server stores only its SHA-256 hash.
+        user:
+          $ref: '#/components/schemas/User'
+        device:
+          $ref: '#/components/schemas/Device'
+    RegisterDeviceRequest:
+      type: object
+      additionalProperties: false
+      required: [device_name, x25519_public_key, ed25519_public_key]
+      description: POST /devices body. Mirrors the device fields of register and login; device_name becomes Device.name in the response.
+      properties:
+        device_name:
+          type: string
+          minLength: 1
+        x25519_public_key:
+          type: string
+          minLength: 1
+          description: Base64 raw 32-byte X25519 public key.
+        ed25519_public_key:
+          type: string
+          minLength: 1
+          description: Base64 raw 32-byte Ed25519 public key.
+    CreateConversationRequest:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      description: POST /conversations body per the interface contract. The caller becomes owner and first member.
+      properties:
+        kind:
+          $ref: '#/components/schemas/ConversationKind'
+        name:
+          type: string
+          description: Conversation name; optional for dm, usually required by clients for named kinds.
+        member_user_ids:
+          type: array
+          items:
+            type: string
+            minLength: 1
+          description: User IDs of the initial members besides the caller.
+        e2ee:
+          type: boolean
+          default: false
+          description: True for end-to-end encrypted conversations.
+        public:
+          type: boolean
+          default: false
+    PatchConversationRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      description: PATCH /conversations/{id} body per the interface contract.
+      properties:
+        name:
+          type: string
+          minLength: 1
+    AddMemberRequest:
+      type: object
+      additionalProperties: false
+      required: [user_id]
+      description: POST /conversations/{id}/members body per the interface contract.
+      properties:
+        user_id:
+          type: string
+          minLength: 1
+        role:
+          $ref: '#/components/schemas/MemberRole'
+          description: Role granted to the new member. Defaults to member when omitted.
+    BanMemberRequest:
+      type: object
+      additionalProperties: false
+      required: [user_id, banned]
+      description: POST /conversations/{id}/ban body per the interface contract.
+      properties:
+        user_id:
+          type: string
+          minLength: 1
+        banned:
+          type: boolean
+          description: True bans the member, false lifts the ban.
+    CreateDMRequest:
+      type: object
+      additionalProperties: false
+      required: [user_id]
+      description: POST /conversations/dm body per the interface contract (find-or-create DM).
+      properties:
+        user_id:
+          type: string
+          minLength: 1
+          description: The other DM participant.
+    CreateInviteRequest:
+      type: object
+      additionalProperties: false
+      description: POST /conversations/{id}/invites body per the interface contract. Both fields optional; max_uses 0 means unlimited.
+      properties:
+        max_uses:
+          type: integer
+          minimum: 0
+          description: Maximum redemptions; 0 means unlimited.
+        expires_in_hours:
+          type: integer
+          minimum: 0
+          description: Hours until expiry; 0 or omitted means no expiry unless the server imposes one.
+    CreateMessageRequest:
+      type: object
+      additionalProperties: false
+      required: [client_msg_id, body, kind]
+      description: POST /conversations/{id}/messages body per the interface contract. Mirrors the writable core.Message fields; id, sender_id, seq and timestamps are server-assigned.
+      properties:
+        client_msg_id:
+          type: string
+          minLength: 1
+          description: Client-generated idempotency key, unique per (sender, conversation).
+        body:
+          type: string
+          description: Plaintext, or base64 ciphertext when encrypted is true. May be empty for file messages that only carry file_ids.
+        kind:
+          $ref: '#/components/schemas/MessageKind'
+        encrypted:
+          type: boolean
+          default: false
+        wrapped_keys:
+          type: object
+          additionalProperties:
+            type: string
+          description: Map of recipient deviceID to base64 wrapped per-message key for E2EE messages.
+        reply_to:
+          type: string
+          minLength: 1
+          description: Message ID being replied to.
+        forwarded_from:
+          type: string
+          minLength: 1
+          description: Original message ID when forwarding.
+        file_ids:
+          type: array
+          items:
+            type: string
+            minLength: 1
+          description: Attached file IDs; files must be complete and visible to the caller.
+        scheduled_for:
+          type: string
+          format: date-time
+          description: RFC3339 time at which the message should be delivered.
+    EditMessageRequest:
+      type: object
+      additionalProperties: false
+      required: [body]
+      description: PATCH /messages/{id} body per the interface contract. Sender only.
+      properties:
+        body:
+          type: string
+          minLength: 1
+          description: Replacement body (ciphertext when the message is encrypted).
+    PinMessageRequest:
+      type: object
+      additionalProperties: false
+      required: [pinned]
+      description: POST /messages/{id}/pin body per the interface contract.
+      properties:
+        pinned:
+          type: boolean
+    ReactionRequest:
+      type: object
+      additionalProperties: false
+      required: [emoji]
+      description: POST /messages/{id}/reactions body per the interface contract.
+      properties:
+        emoji:
+          type: string
+          minLength: 1
+    MarkReadRequest:
+      type: object
+      additionalProperties: false
+      required: [seq]
+      description: POST /conversations/{id}/read body per the interface contract.
+      properties:
+        seq:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Highest per-conversation seq the caller has read.
+    BlockRequest:
+      type: object
+      additionalProperties: false
+      required: [user_id]
+      description: POST /blocks body per the interface contract.
+      properties:
+        user_id:
+          type: string
+          minLength: 1
+          description: User to block.
+    Block:
+      type: object
+      additionalProperties: false
+      required: [user_id]
+      description: One entry of the caller's block list. user_id is the blocked user.
+      properties:
+        user_id:
+          type: string
+          minLength: 1
+          description: Blocked user ID.
+        created_at:
+          type: string
+          format: date-time
+          description: When the block was created, when recorded.
+    CreateReportRequest:
+      type: object
+      additionalProperties: false
+      required: [target_type, target_id, reason]
+      description: POST /reports body per the interface contract.
+      properties:
+        target_type:
+          $ref: '#/components/schemas/ReportTargetType'
+        target_id:
+          type: string
+          minLength: 1
+        reason:
+          type: string
+          minLength: 1
+    FileInitRequest:
+      type: object
+      additionalProperties: false
+      required: [name, size, sha256]
+      description: POST /files/init body per the interface contract.
+      properties:
+        name:
+          type: string
+          minLength: 1
+        size:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Stored byte count (encrypted stream length when encrypted).
+        original_size:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Pre-encryption byte count, for encrypted uploads.
+        sha256:
+          type: string
+          pattern: '^[0-9a-fA-F]{64}$'
+          description: Hex SHA-256 of the stored byte stream, verified on completion.
+        mime:
+          type: string
+        conversation_id:
+          type: string
+          minLength: 1
+          description: Owning conversation; the caller must be a member when set.
+        encrypted:
+          type: boolean
+          default: false
+        expires_in_hours:
+          type: integer
+          minimum: 0
+          description: Hours until the stored file expires; 0 or omitted means no expiry.
+    FileInitResponse:
+      type: object
+      additionalProperties: false
+      required: [file, chunk_size, received_chunks]
+      description: POST /files/init payload per the interface contract. received_chunks lists chunk indexes already present so uploads can resume.
+      properties:
+        file:
+          $ref: '#/components/schemas/FileMeta'
+        chunk_size:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Chunk size in bytes; every PUT chunk body must be at most this many bytes.
+        received_chunks:
+          type: array
+          items:
+            type: integer
+            minimum: 0
+    UpdatePresenceRequest:
+      type: object
+      additionalProperties: false
+      required: [status]
+      description: PUT /presence body per the interface contract.
+      properties:
+        status:
+          $ref: '#/components/schemas/PresenceStatus'
+    CreateWebhookRequest:
+      type: object
+      additionalProperties: false
+      required: [url, events]
+      description: POST /webhooks body per the interface contract. secret is write-only and never returned.
+      properties:
+        url:
+          type: string
+          format: uri
+          minLength: 1
+        events:
+          type: array
+          items:
+            type: string
+            minLength: 1
+          minItems: 1
+          description: Event names to deliver, such as message.created and file.uploaded.
+        secret:
+          type: string
+          description: Optional HMAC signing secret for deliveries. Stored hashed or write-only server-side and never echoed (core.Webhook Secret has json '-').
+    HookRequest:
+      type: object
+      additionalProperties: false
+      required: [text, source]
+      description: POST /hooks/{token} body per the interface contract - becomes a system message.
+      properties:
+        text:
+          type: string
+          minLength: 1
+          description: Message text posted by the hook.
+        conversation_id:
+          type: string
+          minLength: 1
+          description: Target conversation; the token's user must be a member. Optional in the contract.
+        source:
+          type: string
+          minLength: 1
+          description: Name of the originating system (shown in the system message).
+    HookTokenResponse:
+      type: object
+      additionalProperties: false
+      required: [hook_token]
+      description: POST /hooks/token payload - the raw hook token, exposed once at creation. The server stores only its hash.
+      properties:
+        hook_token:
+          type: string
+          minLength: 1
+    ResolveReportRequest:
+      type: object
+      additionalProperties: false
+      required: [status]
+      description: POST /admin/reports/{id}/resolve body per the interface contract. Admin required.
+      properties:
+        status:
+          $ref: '#/components/schemas/ReportStatus'
+    DisableUserRequest:
+      type: object
+      additionalProperties: false
+      required: [disabled]
+      description: POST /admin/users/{id}/disable body per the interface contract. Admin required.
+      properties:
+        disabled:
+          type: boolean
+          description: True disables the account (sets disabled_at), false re-enables it.
+    FederationMessageRequest:
+      type: object
+      additionalProperties: false
+      required: [to_conversation_id, sender_id, client_msg_id, body, kind]
+      description: POST /federation/v1/messages body. Mirrors the writable core.Message fields plus the routing target to_conversation_id and the federated sender_id, whose membership in to_conversation_id is verified. The HMAC signature in the X-Ciphy-Signature header covers these exact raw bytes.
+      properties:
+        to_conversation_id:
+          type: string
+          minLength: 1
+          description: Target conversation ID on this server.
+        sender_id:
+          type: string
+          minLength: 1
+          description: Federated sender user ID; must be a member of to_conversation_id or the request fails with 403.
+        client_msg_id:
+          type: string
+          minLength: 1
+          description: Client-generated idempotency key of the originating message.
+        body:
+          type: string
+          description: Plaintext, or base64 ciphertext when encrypted is true.
+        kind:
+          $ref: '#/components/schemas/MessageKind'
+        encrypted:
+          type: boolean
+          default: false
+        wrapped_keys:
+          type: object
+          additionalProperties:
+            type: string
+          description: Map of recipient deviceID to base64 wrapped per-message key for E2EE.
+        reply_to:
+          type: string
+          minLength: 1
+        forwarded_from:
+          type: string
+          minLength: 1
+        file_ids:
+          type: array
+          items:
+            type: string
+            minLength: 1
+        scheduled_for:
+          type: string
+          format: date-time
+    WellKnownResponse:
+      type: object
+      additionalProperties: false
+      required: [server, version, federation]
+      description: GET /.well-known/ciphy payload per the interface contract.
+      properties:
+        server:
+          type: string
+          minLength: 1
+          description: Server name or base URL identifying this instance.
+        version:
+          type: string
+          minLength: 1
+        federation:
+          type: boolean
+          const: true
+          description: Always true - federation is supported by this endpoint.
+    HealthResponse:
+      type: object
+      additionalProperties: false
+      required: [status, version]
+      description: GET /healthz and /readyz payload per the interface contract ({status ok, version}), also used by GET /federation/v1/health.
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        version:
+          type: string
+          minLength: 1

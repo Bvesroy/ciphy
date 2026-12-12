@@ -1,0 +1,2 @@
+# ADR-0004: Transport roadmap honesty
+Production: https, websocket, lan, ssh-tunnel, tor-socks5, relay, offline-queue. Experimental/unsupported where platform APIs unavailable: quic, bluetooth, bluetooth-le, wifi-direct, vpn(detect-only). Unsupported transports return core.ErrUnsupported with a named reason; capability matrix (docs/compatibility-matrix + quality/compatibility) records platform/hardware/permission/limitation/test status. Server remains authoritative for authz/sync regardless of transport.

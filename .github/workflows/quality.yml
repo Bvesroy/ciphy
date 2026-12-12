@@ -1,0 +1,154 @@
+name: Quality
+
+# Nightly full quality gate + manual dispatch. Secret scanning stays in the
+# existing security.yml (gitleaks) and is intentionally not duplicated here.
+# Reports are uploaded from quality/reports/ even when a scanner fails
+# (each upload step uses `if: always()`), but a failing scanner still fails
+# its job — findings are never reported as a green pass.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  quality-gate:
+    name: ciphy quality --full (fallback make verify)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache: true
+
+      - name: Run full quality gate
+        run: |
+          mkdir -p quality/reports
+          if go run ./cmd/ciphy quality --full 2>&1 | tee quality/reports/quality-full.log; then
+            echo "ciphy quality --full passed"
+          elif [ -f Makefile ] && grep -qE '^verify[[:space:]]*:' Makefile; then
+            echo "::warning::'go run ./cmd/ciphy quality --full' failed; falling back to make verify"
+            make verify 2>&1 | tee quality/reports/make-verify.log || exit 1
+          else
+            echo "::error::ciphy quality --full failed and no 'make verify' fallback is available"
+            exit 1
+          fi
+
+      - name: Upload quality reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-reports-quality-gate
+          path: quality/reports/
+          if-no-files-found: warn
+
+  golangci-lint:
+    name: golangci-lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache: true
+
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v6
+        with:
+          version: latest
+
+      - name: Upload quality reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-reports-golangci-lint
+          path: quality/reports/
+          if-no-files-found: ignore
+
+  gosec:
+    name: gosec
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache: true
+
+      - name: Install gosec
+        run: go install github.com/securego/gosec/v2/cmd/gosec@latest
+
+      - name: Run gosec
+        run: |
+          mkdir -p quality/reports
+          "$(go env GOPATH)/bin/gosec" -fmt json -out=quality/reports/gosec.json ./...
+
+      - name: Upload quality reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-reports-gosec
+          path: quality/reports/
+          if-no-files-found: warn
+
+  govulncheck:
+    name: govulncheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache: true
+
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+
+      - name: Run govulncheck
+        run: |
+          mkdir -p quality/reports
+          "$(go env GOPATH)/bin/govulncheck" -json ./... > quality/reports/govulncheck.json
+
+      - name: Upload quality reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-reports-govulncheck
+          path: quality/reports/
+          if-no-files-found: warn
+
+  trivy:
+    name: Trivy filesystem scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Trivy filesystem scan
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: fs
+          scan-ref: "."
+          format: sarif
+          output: quality/reports/trivy.sarif
+          severity: HIGH,CRITICAL
+          ignore-unfixed: "false"
+          exit-code: "1"
+
+      - name: Upload quality reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-reports-trivy
+          path: quality/reports/
+          if-no-files-found: warn

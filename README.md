@@ -71,3 +71,32 @@ Firestore rules and tests are located at [`firestore.rules`](firestore.rules) an
 - **Screenshots**: No emulator or device screenshots are included yet; diagrams in `docs/assets/` are SVG architecture and preview assets generated from the inspected codebase.
 - **License**: Licensed under the [MIT License](LICENSE).
 - **Cryptographic scope**: Offline file encryption does not provide interactive Double Ratchet forward secrecy, and messaging transport providers still observe transport metadata (timestamps, sizes, and account endpoints), as documented in [`SecurityProfileCatalog.kt`](app/src/main/java/com/example/crypto/SecurityProfileCatalog.kt).
+
+## Ciphy Terminal Ecosystem (Go) — added 2026-12-12
+
+Alongside the preserved Android app, this repository now contains a complete
+Go terminal communication ecosystem: `ciphy` CLI (Cobra + Bubble Tea line/TUI
+fallback), `ciphy-server` (HTTP/WebSocket, SQLite), a pluggable transport
+engine (HTTPS, WebSocket, LAN, SSH tunnel, Tor SOCKS5, relay, offline queue;
+QUIC/Bluetooth/Wi-Fi Direct experimental), E2EE messaging + encrypted files,
+chunked resumable transfers, groups/channels, webhooks, plugins, federation
+v1, and a fail-closed quality gate (`ciphy quality`, `make verify`).
+
+```bash
+# Server (self-hosted, SQLite inside the data dir)
+go build -o cipherserver ./cmd/cipherserver && ./cipherserver -addr :8787 -data ./ciphy-data
+
+# Client (macOS/Linux/Termux/Windows)
+curl -fsSL https://raw.githubusercontent.com/Bvesroy/cipher/main/install.sh | sh   # or install.ps1 on Windows
+ciphy register alice && ciphy msg @bob "hello" && ciphy        # interactive UI
+
+# Verify everything
+make verify        # full quality gate (17 gates; see quality/reports/latest/)
+go test ./...
+```
+
+Verified on macOS (darwin/arm64) and on a Samsung Galaxy F23 under Termux
+(register/DM/chat/files/paste over LAN). Cross-builds: darwin/linux/windows
+amd64+arm64 builds pass in CI. Android app above is unchanged (coexists, no
+crypto interop claimed). Docs: `docs/manual/user-manual.md`,
+`docs/architecture/interface-contract.md`, `docs/audits/final-quality-report.md`.

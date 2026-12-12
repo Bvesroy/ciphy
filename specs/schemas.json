@@ -1,0 +1,519 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Ciphy wire schemas",
+  "description": "JSON Schema (draft 2020-12) bundle for Ciphy HTTP request payloads and core domain objects. Property names and required fields for Message, Conversation, and FileMeta match the json tags in internal/core/core.go exactly: a field is required iff its Go json tag has no omitempty (accounting for omitempty, which omits zero values during marshaling). Bounds mirror internal/core/validation.go.",
+  "$defs": {
+    "RegisterRequest": {
+      "title": "RegisterRequest",
+      "description": "POST /api/v1/auth/register request body (interface-contract.md).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "username": {
+          "type": "string",
+          "pattern": "^[a-z0-9_.]{3,32}$",
+          "description": "Normalized username: send the core.NormalizeUsername form (trimmed, lowercase); the server re-normalizes and re-validates."
+        },
+        "display_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "password": {
+          "type": "string",
+          "minLength": 10,
+          "description": "At least 10 characters; hashed server-side with Argon2id, never stored in plaintext."
+        },
+        "device_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "x25519_public_key": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Base64-encoded raw 32-byte X25519 device public key."
+        },
+        "ed25519_public_key": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Base64-encoded raw 32-byte Ed25519 device public key."
+        }
+      },
+      "required": [
+        "username",
+        "display_name",
+        "password",
+        "device_name",
+        "x25519_public_key",
+        "ed25519_public_key"
+      ]
+    },
+    "LoginRequest": {
+      "title": "LoginRequest",
+      "description": "POST /api/v1/auth/login request body (interface-contract.md). Device keys are (re-)registered on login.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "username": {
+          "type": "string",
+          "pattern": "^[a-z0-9_.]{3,32}$",
+          "description": "Normalized username: send the core.NormalizeUsername form (trimmed, lowercase)."
+        },
+        "password": {
+          "type": "string",
+          "minLength": 10
+        },
+        "device_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "x25519_public_key": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Base64-encoded raw 32-byte X25519 device public key."
+        },
+        "ed25519_public_key": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Base64-encoded raw 32-byte Ed25519 device public key."
+        }
+      },
+      "required": [
+        "username",
+        "password",
+        "device_name",
+        "x25519_public_key",
+        "ed25519_public_key"
+      ]
+    },
+    "SendMessageRequest": {
+      "title": "SendMessageRequest",
+      "description": "POST /api/v1/conversations/{id}/messages request body (interface-contract.md). Idempotent on (sender, client_msg_id).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "client_msg_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Client-generated idempotency key; retries with the same value never duplicate the message."
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10000,
+          "description": "Plaintext, or base64 ciphertext when encrypted is true. 1-10000 characters, not all-whitespace unless kind is system."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["text", "file", "system"]
+        },
+        "encrypted": {
+          "type": "boolean",
+          "description": "When true, body is ciphertext and wrapped_keys carries per-recipient wrapped message keys."
+        },
+        "wrapped_keys": {
+          "type": "object",
+          "description": "Map of deviceID to base64 wrapped per-message AES key (E2EE only).",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "reply_to": {
+          "type": "string",
+          "minLength": 1,
+          "description": "MessageID being replied to."
+        },
+        "forwarded_from": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Original MessageID when this message is a forward."
+        },
+        "file_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Attached FileIDs."
+        },
+        "scheduled_for": {
+          "type": "string",
+          "format": "date-time",
+          "description": "RFC 3339 delivery time for a scheduled message; omit to send immediately."
+        }
+      },
+      "required": [
+        "client_msg_id",
+        "body",
+        "kind"
+      ]
+    },
+    "CreateConversationRequest": {
+      "title": "CreateConversationRequest",
+      "description": "POST /api/v1/conversations request body (interface-contract.md). DMs are created via POST /api/v1/conversations/dm instead.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["dm", "group", "community", "channel", "room_public", "room_private"]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Conversation name, 1-100 characters after trimming, no control characters."
+        },
+        "member_user_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Initial member UserIDs besides the owner (the caller is always a member). Omit or empty for an owner-only conversation. Total membership including the owner must not exceed 500."
+        },
+        "e2ee": {
+          "type": "boolean",
+          "description": "When true, the server stores only ciphertext for this conversation."
+        },
+        "public": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind",
+        "name"
+      ]
+    },
+    "InitFileRequest": {
+      "title": "InitFileRequest",
+      "description": "POST /api/v1/files/init request body (interface-contract.md).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Stored byte count (the possibly encrypted byte stream)."
+        },
+        "original_size": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Pre-encryption byte count; omit to default to size."
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{64}$",
+          "description": "Hex-encoded SHA-256 over the stored byte stream."
+        },
+        "mime": {
+          "type": "string"
+        },
+        "conversation_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Conversation this file belongs to; omit for an owner-only file."
+        },
+        "encrypted": {
+          "type": "boolean"
+        },
+        "expires_in_hours": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Hours until the file expires; 0 or omitted means no expiry."
+        }
+      },
+      "required": [
+        "name",
+        "size",
+        "sha256"
+      ]
+    },
+    "Message": {
+      "title": "core.Message",
+      "description": "core.Message (internal/core/core.go). Required fields are exactly the json-tagged fields without omitempty.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "conversation_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sender_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "client_msg_id": {
+          "type": "string"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Server-assigned per-conversation sequence number."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["text", "file", "system"]
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10000,
+          "description": "Plaintext, or base64 ciphertext when encrypted is true."
+        },
+        "encrypted": {
+          "type": "boolean"
+        },
+        "wrapped_keys": {
+          "type": "object",
+          "description": "Map of deviceID to base64 wrapped per-message AES key (E2EE only).",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "reply_to": {
+          "type": "string",
+          "minLength": 1
+        },
+        "forwarded_from": {
+          "type": "string",
+          "minLength": 1
+        },
+        "file_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "mentions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9_.]{3,32}$"
+          },
+          "description": "Normalized usernames mentioned in body, server-extracted."
+        },
+        "reactions": {
+          "type": "object",
+          "description": "Map of emoji to reacting UserIDs.",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "scheduled_for": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "edited_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "deleted_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "conversation_id",
+        "sender_id",
+        "client_msg_id",
+        "seq",
+        "kind",
+        "body",
+        "created_at"
+      ]
+    },
+    "Conversation": {
+      "title": "core.Conversation",
+      "description": "core.Conversation (internal/core/core.go). Required fields are exactly the json-tagged fields without omitempty. name is required as a key but may be empty for a DM.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["dm", "group", "community", "channel", "room_public", "room_private"]
+        },
+        "name": {
+          "type": "string",
+          "description": "Empty for DMs."
+        },
+        "owner_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Member"
+          }
+        },
+        "public": {
+          "type": "boolean"
+        },
+        "e2ee": {
+          "type": "boolean"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "name",
+        "owner_id",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "Member": {
+      "title": "core.Member",
+      "description": "core.Member (internal/core/core.go), referenced by Conversation.members. Required fields are exactly the json-tagged fields without omitempty.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "user_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "admin", "moderator", "member"]
+        },
+        "joined_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "banned": {
+          "type": "boolean"
+        },
+        "muted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "user_id",
+        "role",
+        "joined_at"
+      ]
+    },
+    "FileMeta": {
+      "title": "core.FileMeta",
+      "description": "core.FileMeta (internal/core/core.go). Required fields are exactly the json-tagged fields without omitempty.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "owner_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "conversation_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Stored bytes (the possibly encrypted byte stream)."
+        },
+        "original_size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{64}$",
+          "description": "Hex-encoded SHA-256 over the stored byte stream."
+        },
+        "mime": {
+          "type": "string"
+        },
+        "chunk_size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "chunks": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "received_chunks": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "description": "Chunk numbers present (for resume)."
+        },
+        "encrypted": {
+          "type": "boolean"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "downloads": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "owner_id",
+        "name",
+        "size",
+        "sha256",
+        "chunk_size",
+        "chunks",
+        "created_at",
+        "updated_at"
+      ]
+    }
+  }
+}

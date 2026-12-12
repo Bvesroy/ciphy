@@ -1,0 +1,131 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  go-quality:
+    name: Go quality (fmt, vet, test -race)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache: true
+
+      - name: Check formatting (gofmt)
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::Files are not gofmt-formatted:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test with race detector and coverage
+        run: go test ./... -race -coverprofile=coverage.out -covermode=atomic
+
+      - name: Upload coverage artifact
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.out
+          if-no-files-found: warn
+
+  cross-build:
+    name: Cross-build (${{ matrix.goos }}/${{ matrix.goarch }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: darwin
+            goarch: arm64
+          - goos: darwin
+            goarch: amd64
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+          - goos: windows
+            goarch: amd64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache: true
+
+      # A failed build fails this leg and therefore the workflow.
+      - name: Build ciphy and ciphy-server
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"
+        run: |
+          ext=""
+          if [ "$GOOS" = "windows" ]; then
+            ext=".exe"
+          fi
+          mkdir -p dist
+          go build -trimpath -o "dist/ciphy-${GOOS}-${GOARCH}${ext}" ./cmd/ciphy
+          go build -trimpath -o "dist/ciphy-server-${GOOS}-${GOARCH}${ext}" ./cmd/ciphy-server
+
+  # Preserved Android app (Kotlin/Compose, package com.example) — see
+  # docs/architecture/interface-contract.md. This job is part of the required
+  # PR/push gate on purpose: it may be slow, but it must never silently pass
+  # when the Android SDK is unavailable.
+  android-preserved:
+    name: Android preserved app unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages (compileSdk 36)
+        run: |
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+
+      # Fail loudly — never skip — if the SDK did not actually install.
+      - name: Verify Android SDK is present
+        run: |
+          if [ -z "${ANDROID_HOME:-}" ]; then
+            echo "::error::ANDROID_HOME is unset; Android SDK is unavailable"
+            exit 1
+          fi
+          if [ ! -d "$ANDROID_HOME/platforms/android-36" ]; then
+            echo "::error::Android platform android-36 not found under $ANDROID_HOME/platforms"
+            exit 1
+          fi
+          if ! command -v sdkmanager >/dev/null 2>&1; then
+            echo "::error::sdkmanager not found on PATH; Android SDK is unavailable"
+            exit 1
+          fi
+
+      - name: Run Android unit tests
+        run: |
+          chmod +x ./gradlew
+          ./gradlew testDebugUnitTest --no-daemon --stacktrace

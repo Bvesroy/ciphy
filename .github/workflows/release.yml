@@ -1,0 +1,272 @@
+name: Release
+
+# Tag-driven release: cross-built binaries + checksums + SBOM published as a
+# GitHub release, plus the server container image pushed to ghcr.io.
+# Secret scanning is NOT duplicated here — it lives in security.yml.
+# No signing keys or other secrets are committed to this repo; the only
+# credentials used are the automatic GITHUB_TOKEN (see per-job permissions).
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build:
+    name: Build (${{ matrix.goos }}/${{ matrix.goarch }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      # fail-fast is false matrix-wide so one leg cannot cancel the others;
+      # only windows/arm64 is allowed to fail without failing the release
+      # (see continue-on-error below). Every other leg is required.
+      fail-fast: false
+      matrix:
+        include:
+          - goos: darwin
+            goarch: arm64
+          - goos: darwin
+            goarch: amd64
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+          - goos: windows
+            goarch: amd64
+          # Best-effort: built where the toolchain permits.
+          - goos: windows
+            goarch: arm64
+    # ONLY windows/arm64 gets this; all other legs fail the release on error.
+    continue-on-error: ${{ matrix.goos == 'windows' && matrix.goarch == 'arm64' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache: true
+
+      - name: Build ciphy and ciphy-server
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"
+        run: |
+          ext=""
+          if [ "$GOOS" = "windows" ]; then
+            ext=".exe"
+          fi
+          mkdir -p dist
+          go build -trimpath -o "dist/ciphy-${GOOS}-${GOARCH}${ext}" ./cmd/ciphy
+          go build -trimpath -o "dist/ciphy-server-${GOOS}-${GOARCH}${ext}" ./cmd/ciphy-server
+
+      - name: Upload binaries artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ciphy-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/
+          # Required legs already fail at the build step above if a binary is
+          # missing; "warn" here only covers the best-effort windows/arm64 leg.
+          if-no-files-found: warn
+
+  release:
+    name: Checksums, SBOM and GitHub release
+    runs-on: ubuntu-latest
+    needs: [build]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache: true
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ciphy-*
+          path: dist
+          merge-multiple: true
+
+      # SBOM: CycloneDX document generated from `go list -m -json all`
+      # (one component per versioned module; the main module itself is the
+      # SBOM metadata component). The raw module list is released alongside
+      # it so the SBOM can be audited/regenerated.
+      - name: Generate SBOM from go list
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          mkdir -p dist
+          go list -m -json all > dist/go-modules.raw.json
+          python3 - <<'PY'
+          import json, os, pathlib
+
+          raw = pathlib.Path("dist/go-modules.raw.json").read_text()
+          decoder = json.JSONDecoder()
+          modules = []
+          idx = 0
+          while idx < len(raw):
+              while idx < len(raw) and raw[idx].isspace():
+                  idx += 1
+              if idx >= len(raw):
+                  break
+              obj, idx = decoder.raw_decode(raw, idx)
+              modules.append(obj)
+
+          components = []
+          for mod in modules:
+              path = mod.get("Path", "")
+              version = mod.get("Version", "")
+              if not path or not version:
+                  continue
+              purl = f"pkg:golang/{path}@{version}"
+              components.append({
+                  "type": "library",
+                  "name": path,
+                  "version": version,
+                  "purl": purl,
+                  "bom-ref": purl,
+              })
+
+          sbom = {
+              "bomFormat": "CycloneDX",
+              "specVersion": "1.5",
+              "version": 1,
+              "metadata": {
+                  "component": {
+                      "type": "application",
+                      "name": "ciphy",
+                      "version": os.environ.get("RELEASE_TAG", "dev"),
+                  }
+              },
+              "components": components,
+          }
+          out = pathlib.Path("dist/sbom.cyclonedx.json")
+          out.write_text(json.dumps(sbom, indent=2) + "\n")
+          print(f"Wrote {out} with {len(components)} components")
+          PY
+
+      - name: Generate checksums.txt
+        run: |
+          cd dist
+          sha256sum ciphy-* sbom.cyclonedx.json go-modules.raw.json > checksums.txt
+          cat checksums.txt
+
+      - name: Verify checksums
+        run: |
+          cd dist
+          sha256sum -c checksums.txt
+
+      - name: List release assets
+        run: ls -lh dist
+
+      # Optional signing — intentionally NOT enabled. This repo has no
+      # cosign key or keyless identity/policy configured, so releases are
+      # unsigned; do not present them as signed. To enable later:
+      #   1. Add sigstore/cosign-installer and decide key management
+      #      (keyless OIDC needs `id-token: write` on this job; or a
+      #      kms/key-backed cosign key stored outside this repo).
+      #   2. Before publishing, sign the checksum file, e.g.:
+      #        cosign sign-blob --yes \
+      #          --output-signature dist/checksums.txt.sig dist/checksums.txt
+      #   3. Add dist/checksums.txt.sig to the release `files:` list below
+      #      and document `cosign verify-blob` instructions for users.
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/ciphy-*
+            dist/sbom.cyclonedx.json
+            dist/go-modules.raw.json
+            dist/checksums.txt
+
+  docker:
+    name: Build and push server image to ghcr.io
+    runs-on: ubuntu-latest
+    needs: [build]
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      # ghcr image names must be lowercase; github.repository_owner may not be.
+      - name: Compute image name
+        id: image
+        run: |
+          owner="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
+          echo "name=ghcr.io/${owner}/ciphy-server" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # Expects the server Dockerfile at the repo root (owned by the
+      # server/docker lane); a missing Dockerfile fails this job loudly.
+      - name: Build and push server image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: true
+          tags: |
+            ${{ steps.image.outputs.name }}:${{ github.ref_name }}
+            ${{ steps.image.outputs.name }}:latest
+
+  verify:
+    name: Verify published release checksums
+    runs-on: ubuntu-latest
+    needs: [release]
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Download published release assets
+        run: |
+          mkdir -p verify-dist
+          gh release download "${{ github.ref_name }}" \
+            --repo "${{ github.repository }}" \
+            --dir verify-dist
+
+      - name: Verify published checksums
+        run: |
+          cd verify-dist
+          sha256sum -c checksums.txt
+
+      # windows/arm64 is best-effort and may legitimately be absent; the
+      # other five platforms (both binaries each) are required.
+      - name: Verify required release assets are present
+        run: |
+          cd verify-dist
+          missing=0
+          for f in \
+            ciphy-darwin-arm64 ciphy-server-darwin-arm64 \
+            ciphy-darwin-amd64 ciphy-server-darwin-amd64 \
+            ciphy-linux-amd64 ciphy-server-linux-amd64 \
+            ciphy-linux-arm64 ciphy-server-linux-arm64 \
+            ciphy-windows-amd64.exe ciphy-server-windows-amd64.exe \
+            checksums.txt sbom.cyclonedx.json go-modules.raw.json; do
+            if [ ! -f "$f" ]; then
+              echo "::error::required release asset missing: $f"
+              missing=1
+            fi
+          done
+          if [ ! -f ciphy-windows-arm64.exe ]; then
+            echo "::notice::ciphy-windows-arm64.exe absent (best-effort platform)"
+          fi
+          exit "$missing"

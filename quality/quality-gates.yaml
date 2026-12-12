@@ -1,0 +1,90 @@
+# Ciphy quality gate registry — human/release registry (Spec Part 10).
+#
+# Like quality-config.yaml, this file is NOT parsed by a YAML library in v1:
+# the embedded gate list in internal/quality (gates.go) is authoritative for
+# what `ciphy quality` runs. This registry documents intent for release
+# tooling. Where they differ, follow the code and fix this file.
+#
+# required: must PASS for a strict release (full mode). Tool-dependent gates
+# are required:false because the tool may legitimately be absent — in which
+# case the gate is NOT VERIFIED and the run is PASS_WITH_WARNINGS, never a
+# silent PASS. In v1 code, any FAIL (including from an installed optional
+# tool) makes the overall verdict FAIL regardless of this flag.
+version: 1
+mode: strict
+
+gates:
+  - name: formatting
+    required: true
+    command: gofmt -l internal cmd
+    modes: [quick, full, security, platforms]
+  - name: vet
+    required: true
+    command: go vet ./...
+    modes: [quick, full, security, platforms]
+  - name: unit_tests
+    required: true
+    command: go test ./...        # quick: go test ./internal/...
+    modes: [quick, full, security, platforms]
+  - name: race_tests
+    required: true                # required in full mode only
+    command: go test -race ./internal/...
+    modes: [full]
+  - name: coverage
+    required: true
+    command: go test -coverprofile=<tmp> (threshold 35 interim per ADR-0006 ratchet toward 80; FAIL full / WARN quick)
+    modes: [quick, full, security, platforms]
+  - name: lint
+    required: false
+    command: golangci-lint run ./...   # if on PATH, else NOT VERIFIED
+    modes: [full, security, default]
+  - name: staticcheck
+    required: false
+    command: staticcheck ./...         # if on PATH, else NOT VERIFIED
+    modes: [full, security, default]
+  - name: govulncheck
+    required: false
+    command: govulncheck ./...         # if on PATH, else NOT VERIFIED
+    modes: [full, security, default]
+  - name: gosec
+    required: false
+    command: gosec ./...               # if on PATH, else NOT VERIFIED
+    modes: [full, security, default]
+  - name: secret_scan
+    required: false
+    command: gitleaks detect --no-git --source .   # else builtin WARN-only regex scan
+    modes: [full, security, default]
+  - name: architecture
+    required: true
+    command: go list -deps checks (see quality/architecture/README.md)
+    modes: [quick, full, security, platforms]
+  - name: build_check
+    required: true
+    command: go build ./...
+    modes: [quick, full, security, platforms]
+  - name: cross_platform
+    required: false               # required for release (see quality/release/README.md)
+    command: GOOS/GOARCH builds for darwin/arm64, darwin/amd64, linux/amd64, linux/arm64, windows/amd64, linux/arm (build-only; runtime NOT VERIFIED)
+    modes: [full, platforms]
+  - name: dependency_scan
+    required: true
+    command: go list -m all
+    modes: [quick, full, security, platforms]
+  - name: sbom
+    required: true
+    command: go list -m -json all -> CycloneDX-ish dependency-report.json
+    modes: [quick, full, security, platforms]
+  - name: installation_check
+    required: false
+    command: bash -n install.sh   # NOT VERIFIED while install.sh is absent
+    modes: [quick, full, security, platforms]
+  - name: shellcheck
+    required: false
+    command: shellcheck install.sh quality/check-all.sh scripts/*.sh  # if on PATH
+    modes: [full, security, default]
+
+overall:
+  fail_if_any_gate_fails: true
+  pass_with_warnings_if_any: [WARN, SKIPPED, NOT VERIFIED]
+  pass_only_if_all_pass: true
+  cli_exit_nonzero_only_on: FAIL

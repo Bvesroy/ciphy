@@ -54,3 +54,6 @@ app/google-services.json
 *.keystore
 dist/
 
+
+# Generated quality reports (regenerate with `ciphy quality`)
+quality/reports/

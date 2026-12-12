@@ -1,0 +1,6 @@
+# False positives, confirmed by inspection 2026-12-12 (see docs/audits/technical-debt.md):
+# dummy wrong-password test vectors in the preserved Android test suite:
+app/src/test/java/com/example/PairingQrCodecTest.kt:generic-api-key:95
+app/src/test/java/com/example/CipherRelayCryptoAndPipelineTest.kt:generic-api-key:674
+# doc comment mentioning VerifyPassword(hash, password string) in server.go:
+internal/server/server.go:generic-api-key:16

@@ -1,0 +1,47 @@
+# Ciphy CLI image — build from the repository root:
+#   docker build -f docker/Dockerfile.cli -t ciphy-cli .
+#
+# Final stage is `scratch` + the CA bundle copied from the builder:
+# the Go binary is fully static (CGO_ENABLED=0), so nothing else is needed.
+# There is no shell, no package manager, and no named user in the image —
+# the process runs as numeric UID/GID 65532:65532.
+#
+# Interactive use (TUI on bare `ciphy`, or any subcommand) needs a TTY and
+# a writable home for ~/.ciphy (config.json / keys.json / outbox.json):
+#   docker run --rm -it -v ciphy-home:/home/ciphy ciphy-cli
+#   docker run --rm -it -v ciphy-home:/home/ciphy ciphy-cli --help
+# Without `-it` there is no TTY and the CLI falls back to line mode
+# (stdin/stdout piped), which is what file/pipe workflows want anyway.
+# HOME/CIPHY_HOME pin the config dir inside the image; mount the volume
+# there so keys survive `--rm`.
+
+FROM golang:1.27-alpine AS build
+
+WORKDIR /src
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+# Pre-create the home dir with the runtime UID ownership so a fresh
+# named volume mounted over it starts out writable by 65532:65532.
+RUN mkdir -p /out/home && chown 65532:65532 /out/home
+RUN CGO_ENABLED=0 GOOS=linux go build \
+      -trimpath -ldflags="-s -w" \
+      -o /out/ciphy ./cmd/ciphy
+
+FROM scratch
+
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=build --chown=65532:65532 /out/home /home/ciphy
+COPY --from=build /out/ciphy /usr/local/bin/ciphy
+
+ENV HOME=/home/ciphy \
+    CIPHY_HOME=/home/ciphy
+
+USER 65532:65532
+WORKDIR /home/ciphy
+
+VOLUME ["/home/ciphy"]
+
+ENTRYPOINT ["/usr/local/bin/ciphy"]

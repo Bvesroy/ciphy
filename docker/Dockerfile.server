@@ -1,0 +1,56 @@
+# Ciphy server image — build from the repository root:
+#   docker build -f docker/Dockerfile.server -t ciphy-server .
+# (or just `docker compose up --build`, see docker-compose.yml)
+#
+# Final stage is Alpine (not distroless/scratch) because the HEALTHCHECK
+# needs a shell + `wget`; Alpine's BusyBox provides both. The binary itself
+# is statically built (CGO_ENABLED=0; modernc SQLite is pure Go), so it has
+# no libc/dynamic-linker dependency on the final stage.
+
+FROM golang:1.27-alpine AS build
+
+WORKDIR /src
+
+# Download modules first so this layer is cached until go.mod/go.sum change.
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+RUN CGO_ENABLED=0 GOOS=linux go build \
+      -trimpath -ldflags="-s -w" \
+      -o /out/ciphy-server ./cmd/ciphy-server
+
+FROM alpine:3.22
+
+# ca-certificates: outbound TLS (federation peers, webhooks).
+# wget: HEALTHCHECK probe (BusyBox applet already present in Alpine;
+# listed explicitly so the dependency is obvious, not accidental).
+RUN apk add --no-cache ca-certificates \
+ && addgroup -S ciphy \
+ && adduser -S -G ciphy ciphy \
+ && mkdir -p /data \
+ && chown ciphy:ciphy /data
+
+COPY --from=build /out/ciphy-server /usr/local/bin/ciphy-server
+
+# Defaults; override at runtime via env_file / `docker run -e ...`.
+# CIPHY_ADDR is host:port as the server expects it (":8787" = all interfaces).
+ENV CIPHY_ADDR=:8787 \
+    CIPHY_DATA_DIR=/data
+
+USER ciphy:ciphy
+WORKDIR /data
+
+# SQLite database (and any uploaded files) live here — mount a volume:
+#   docker run -v ciphy-data:/data ...
+VOLUME ["/data"]
+
+EXPOSE 8787
+
+# Port is derived from CIPHY_ADDR at probe time (shell form), so changing
+# CIPHY_ADDR does not silently break the healthcheck. Doubles as the
+# readiness probe: GET /healthz -> {"status":"ok","version":...} (no auth).
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD-SHELL wget -q -O /dev/null "http://127.0.0.1:${CIPHY_ADDR##*:}/healthz" || exit 1
+
+ENTRYPOINT ["/usr/local/bin/ciphy-server"]
