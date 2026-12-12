@@ -338,6 +338,14 @@ func ctxTimeout(d time.Duration) (context.Context, context.CancelFunc) {
 }
 
 func readPassword(cmd *cobra.Command, pref string) (string, error) {
+	return readPasswordPrompt(cmd, pref, "Password: ")
+}
+
+// readPasswordPrompt reads a password with a custom prompt label. Terminal
+// color probing (lipgloss/termenv) reads stdin at startup and can swallow
+// bytes typed before the prompt appears; callers that need integrity
+// (register) confirm by reading twice and comparing (see commands.go).
+func readPasswordPrompt(cmd *cobra.Command, pref, label string) (string, error) {
 	if pref != "" {
 		return pref, nil
 	}
@@ -345,7 +353,7 @@ func readPassword(cmd *cobra.Command, pref string) (string, error) {
 		return env, nil
 	}
 	if f, ok := cmd.InOrStdin().(*os.File); ok && term.IsTerminal(int(f.Fd())) {
-		fmt.Fprint(cmd.OutOrStdout(), "Password: ")
+		fmt.Fprint(cmd.OutOrStdout(), label)
 		b, err := term.ReadPassword(int(f.Fd()))
 		fmt.Fprintln(cmd.OutOrStdout())
 		if err != nil {
@@ -356,6 +364,37 @@ func readPassword(cmd *cobra.Command, pref string) (string, error) {
 	// Non-TTY: read one line from stdin.
 	line, err := readLine(cmd)
 	return strings.TrimSpace(line), err
+}
+
+// readPasswordConfirmed reads the password twice and compares, retrying up
+// to 3 times on mismatch. This protects registration integrity when the
+// first read is corrupted (e.g. terminal probing consumed early keystrokes
+// before the prompt appeared). Flag/env-supplied passwords skip confirm.
+func readPasswordConfirmed(cmd *cobra.Command, pref string) (string, error) {
+	if pref != "" || os.Getenv("CIPHY_PASSWORD") != "" {
+		return readPassword(cmd, pref)
+	}
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		pw1, err := readPasswordPrompt(cmd, "", "Password: ")
+		if err != nil {
+			return "", err
+		}
+		if pw1 == "" {
+			lastErr = fmt.Errorf("empty password")
+			continue
+		}
+		pw2, err := readPasswordPrompt(cmd, "", "Confirm password: ")
+		if err != nil {
+			return "", err
+		}
+		if pw1 == pw2 {
+			return pw1, nil
+		}
+		fmt.Fprintln(cmd.OutOrStdout(), "Passwords did not match — please try again (wait for the prompt, then type).")
+		lastErr = fmt.Errorf("passwords did not match")
+	}
+	return "", lastErr
 }
 
 func readLine(cmd *cobra.Command) (string, error) {

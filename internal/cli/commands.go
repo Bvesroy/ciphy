@@ -109,7 +109,7 @@ func newRegisterCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			pw, err := readPassword(cmd, password)
+			pw, err := readPasswordConfirmed(cmd, password)
 			if err != nil {
 				return err
 			}
