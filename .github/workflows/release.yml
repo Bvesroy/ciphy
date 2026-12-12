@@ -31,6 +31,10 @@ jobs:
             goarch: amd64
           - goos: linux
             goarch: arm64
+          # Android/Termux: PIE executable via GOOS=android (desktop Linux
+          # ET_EXEC binaries are rejected by Android's linker in Termux).
+          - goos: android
+            goarch: arm64
           - goos: windows
             goarch: amd64
           # Best-effort: built where the toolchain permits.
@@ -259,6 +263,7 @@ jobs:
             ciphy-darwin-amd64 ciphy-server-darwin-amd64 \
             ciphy-linux-amd64 ciphy-server-linux-amd64 \
             ciphy-linux-arm64 ciphy-server-linux-arm64 \
+            ciphy-android-arm64 ciphy-server-android-arm64 \
             ciphy-windows-amd64.exe ciphy-server-windows-amd64.exe \
             checksums.txt sbom.cyclonedx.json go-modules.raw.json; do
             if [ ! -f "$f" ]; then

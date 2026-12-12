@@ -191,6 +191,14 @@ case "$arch_raw" in
     *) die "unsupported architecture: $arch_raw (only arm64/aarch64 and x86_64/amd64 are supported)" ;;
 esac
 
+# Termux on Android: uname -s reports Linux, but desktop Linux binaries are
+# non-PIE (ET_EXEC) and Android's linker rejects them from interactive
+# Termux shells ("unexpected e_type"). Use the GOOS=android assets there
+# (PIE, interpreter /system/bin/linker64).
+if [ "$(uname -o 2>/dev/null)" = "Android" ] || [ -n "${TERMUX_VERSION:-}" ]; then
+    os="android"
+fi
+
 asset="ciphy-$os-$arch"
 
 # Normalize version to a release tag.
@@ -211,7 +219,19 @@ checksums_url="$base_url/checksums.txt"
 info "ciphy installer: os=$os arch=$arch asset=$asset"
 info "downloading $asset_url"
 
-TMPDIR_WORK="$(mktemp -d "${TMPDIR:-/tmp}/ciphy-install.XXXXXX")"
+# Temp dir resolution: Android/Termux has no /tmp (and minimal adb/run-as
+# environments may lack $TMPDIR). Prefer $TMPDIR, then /tmp, then the
+# Termux prefix tmp ($PREFIX/tmp), then a ciphy-owned dir under $HOME.
+find_tmp_dir() {
+    for _d in "${TMPDIR:-}" "/tmp" "${PREFIX:-}/tmp" "${HOME:-}/.ciphy-install-tmp"; do
+        [ -n "$_d" ] || continue
+        if [ -d "$_d" ]; then printf '%s' "$_d"; return 0; fi
+    done
+    _d="${HOME:-.}/.ciphy-install-tmp"
+    mkdir -p "$_d" 2>/dev/null || return 1
+    printf '%s' "$_d"
+}
+TMPDIR_WORK="$(mktemp -d "$(find_tmp_dir)/ciphy-install.XXXXXX")"
 download "$asset_url" "$TMPDIR_WORK/$asset"
 download "$checksums_url" "$TMPDIR_WORK/checksums.txt"
 
