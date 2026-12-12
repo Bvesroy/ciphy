@@ -264,6 +264,26 @@ mv -f "$TMP_DEST" "$INSTALL_DIR/ciphy"
 TMP_DEST=""
 info "installed $INSTALL_DIR/ciphy"
 
+# ---- server binary (same release; CLI install above already succeeded) ----
+server_asset="ciphy-server-$os-$arch"
+info "downloading $base_url/$server_asset"
+if download "$base_url/$server_asset" "$TMPDIR_WORK/$server_asset" 2>/dev/null && [ -s "$TMPDIR_WORK/$server_asset" ]; then
+    expected_srv="$(awk -v a="$server_asset" '{ n=$2; sub(/^\*/, "", n); if (n == a) print $1 }' "$TMPDIR_WORK/checksums.txt")"
+    if [ -z "$expected_srv" ]; then
+        warn "no checksum entry for $server_asset in checksums.txt; skipping server install (refusing unverified binary)."
+    elif [ "$(lower "$expected_srv")" != "$(lower "$(sha256_of "$TMPDIR_WORK/$server_asset")")" ]; then
+        die "SHA-256 mismatch for $server_asset; refusing to install server."
+    else
+        TMP_DEST_SRV="$INSTALL_DIR/.ciphy-server.tmp.$$"
+        cp "$TMPDIR_WORK/$server_asset" "$TMP_DEST_SRV"
+        chmod 0755 "$TMP_DEST_SRV"
+        mv -f "$TMP_DEST_SRV" "$INSTALL_DIR/ciphy-server"
+        info "installed $INSTALL_DIR/ciphy-server"
+    fi
+else
+    warn "server binary $server_asset not available in this release; skipping (client only). Run a server with: ciphy-server -addr :8080 -data ./ciphy-data"
+fi
+
 # ---- PATH + completion hints (print only; never edit shell rc files) -------
 case ":${PATH}:" in
     *":$INSTALL_DIR:"*) ;;

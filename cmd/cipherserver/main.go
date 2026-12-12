@@ -32,7 +32,7 @@ func main() {
 }
 
 func run() int {
-	addr := flag.String("addr", envOr("CIPHY_ADDR", ":8787"), "listen address (env CIPHY_ADDR)")
+	addr := flag.String("addr", envOr("CIPHY_ADDR", ":8080"), "listen address (env CIPHY_ADDR)")
 	dataDir := flag.String("data", envOr("CIPHY_DATA_DIR", "./ciphy-data"), "data directory for SQLite DB and files (env CIPHY_DATA_DIR)")
 	adminUsers := flag.String("admin-users", envOr("CIPHY_ADMIN_USERS", ""), "comma-separated usernames granted admin at register (env CIPHY_ADMIN_USERS)")
 	version := flag.String("version", envOr("CIPHY_VERSION", server.DefaultVersion), "version string reported by /healthz (env CIPHY_VERSION)")

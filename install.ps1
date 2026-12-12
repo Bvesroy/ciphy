@@ -256,6 +256,37 @@ try {
     }
     Write-Info "installed $dest"
 
+    # ---- server binary (same release; best-effort) --------------------------
+    $serverAsset = "ciphy-server-windows-$arch.exe"
+    try {
+        $serverPath = Join-Path $tmpDir $serverAsset
+        Invoke-WebRequest -UseBasicParsing -Uri "$baseUrl/$serverAsset" -OutFile $serverPath
+        if ((Test-Path -LiteralPath $serverPath) -and (Get-Item -LiteralPath $serverPath).Length -gt 0) {
+            $expectedSrv = $null
+            foreach ($line in (Get-Content -LiteralPath $checksumsPath)) {
+                if ([string]::IsNullOrWhiteSpace($line)) { continue }
+                $parts = $line.Trim() -split '\s+'
+                if ($parts.Count -lt 2) { continue }
+                if ($parts[1].TrimStart('*') -eq $serverAsset) { $expectedSrv = $parts[0]; break }
+            }
+            if ([string]::IsNullOrWhiteSpace($expectedSrv)) {
+                Write-Warning "no checksum entry for $serverAsset; skipping server install."
+            } else {
+                $actualSrv = (Get-FileHash -LiteralPath $serverPath -Algorithm SHA256).Hash
+                if ($actualSrv.ToLowerInvariant() -ne $expectedSrv.ToLowerInvariant()) {
+                    throw "SHA-256 mismatch for $serverAsset; refusing to install server."
+                }
+                $serverDest = Join-Path $script:InstallDir 'ciphy-server.exe'
+                $tmpServerDest = Join-Path $script:InstallDir (".ciphy-server.tmp." + [guid]::NewGuid().ToString('N') + ".exe")
+                Copy-Item -LiteralPath $serverPath -Destination $tmpServerDest -Force
+                Move-Item -LiteralPath $tmpServerDest -Destination $serverDest -Force
+                Write-Info "installed $serverDest"
+            }
+        }
+    } catch {
+        Write-Warning "server binary not installed ($($_.Exception.Message)). Client install above succeeded; get the server from the release page if needed."
+    }
+
     # ---- user PATH (add install dir if missing) -----------------------------
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
     $entries = @()
